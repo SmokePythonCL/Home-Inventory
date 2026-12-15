@@ -95,12 +95,17 @@ SSH_TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
 SSH_OPTS=(-p "$DEPLOY_SSH_PORT" -o StrictHostKeyChecking=accept-new)
 
 echo "==> [4/4] Transfiriendo imagen a $SSH_TARGET..."
+POST_LOAD=""
+if [[ "$ENGINE" == "podman" && "$IMAGE_NAME" != */* ]]; then
+  POST_LOAD=" && docker tag 'localhost/$IMAGE_NAME' '$IMAGE_NAME' 2>/dev/null || true"
+fi
+
 if command -v zstd >/dev/null 2>&1 && ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "command -v zstd >/dev/null 2>&1"; then
   echo "    Usando compresión zstd..."
-  $ENGINE save "$IMAGE_NAME" | zstd -T0 -3 | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "zstd -d | docker load"
+  $ENGINE save "$IMAGE_NAME" | zstd -T0 -3 | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "zstd -d | docker load${POST_LOAD}"
 else
   echo "    Usando compresión gzip..."
-  $ENGINE save "$IMAGE_NAME" | gzip -3 | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "gzip -d | docker load"
+  $ENGINE save "$IMAGE_NAME" | gzip -3 | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "gzip -d | docker load${POST_LOAD}"
 fi
 
 echo "==> Sincronizando docker-compose.prod.yml y reiniciando servicio en $SSH_TARGET..."
