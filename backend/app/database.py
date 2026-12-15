@@ -1,0 +1,174 @@
+import sqlite3
+from typing import Generator
+from app.config import get_settings
+
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS locations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    parent_id INTEGER REFERENCES locations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'other' CHECK (kind IN ('room', 'furniture', 'box', 'drawer', 'shelf', 'other')),
+    short_code TEXT NOT NULL UNIQUE,
+    nfc_uid TEXT,
+    description TEXT,
+    photo_path TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_locations_parent_id ON locations(parent_id);
+CREATE INDEX IF NOT EXISTS idx_locations_short_code ON locations(short_code);
+
+CREATE TABLE IF NOT EXISTS items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type TEXT NOT NULL DEFAULT 'asset' CHECK (item_type IN ('asset', 'consumable')),
+    name TEXT NOT NULL,
+    brand TEXT,
+    model TEXT,
+    serial_number TEXT,
+    barcode TEXT,
+    location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+    quantity REAL NOT NULL DEFAULT 1,
+    unit TEXT NOT NULL DEFAULT 'unid',
+    min_quantity REAL,
+    condition TEXT NOT NULL DEFAULT 'bueno' CHECK (condition IN ('nuevo', 'bueno', 'usado', 'reparar', 'danado')),
+    purchase_date TEXT,
+    purchase_price REAL,
+    warranty_until TEXT,
+    photo_path TEXT,
+    notes TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_items_location_id ON items(location_id);
+CREATE INDEX IF NOT EXISTS idx_items_barcode ON items(barcode);
+CREATE INDEX IF NOT EXISTS idx_items_type ON items(item_type);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'photo' CHECK (kind IN ('photo', 'receipt', 'warranty', 'manual')),
+    filename TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_item_id ON attachments(item_id);
+
+CREATE TABLE IF NOT EXISTS tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#D97706'
+);
+
+CREATE TABLE IF NOT EXISTS item_tags (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, tag_id)
+);
+
+CREATE TABLE IF NOT EXISTS loans (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    quantity REAL NOT NULL DEFAULT 1,
+    borrower_name TEXT NOT NULL,
+    borrower_contact TEXT,
+    loaned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    loaned_at TEXT NOT NULL,
+    due_date TEXT,
+    returned_at TEXT,
+    notes TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_loans_item_id ON loans(item_id);
+CREATE INDEX IF NOT EXISTS idx_loans_returned_at ON loans(returned_at);
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    delta REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'ajuste' CHECK (reason IN ('uso', 'reposicion', 'ajuste')),
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_movements_item_id ON stock_movements(item_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+    name,
+    brand,
+    model,
+    serial_number,
+    barcode,
+    notes,
+    content='items',
+    content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS items_ai AFTER INSERT ON items BEGIN
+    INSERT INTO items_fts(rowid, name, brand, model, serial_number, barcode, notes)
+    VALUES (new.id, coalesce(new.name, ''), coalesce(new.brand, ''), coalesce(new.model, ''),
+            coalesce(new.serial_number, ''), coalesce(new.barcode, ''), coalesce(new.notes, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, name, brand, model, serial_number, barcode, notes)
+    VALUES ('delete', old.id, coalesce(old.name, ''), coalesce(old.brand, ''), coalesce(old.model, ''),
+            coalesce(old.serial_number, ''), coalesce(old.barcode, ''), coalesce(old.notes, ''));
+END;
+
+CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, name, brand, model, serial_number, barcode, notes)
+    VALUES ('delete', old.id, coalesce(old.name, ''), coalesce(old.brand, ''), coalesce(old.model, ''),
+            coalesce(old.serial_number, ''), coalesce(old.barcode, ''), coalesce(old.notes, ''));
+    INSERT INTO items_fts(rowid, name, brand, model, serial_number, barcode, notes)
+    VALUES (new.id, coalesce(new.name, ''), coalesce(new.brand, ''), coalesce(new.model, ''),
+            coalesce(new.serial_number, ''), coalesce(new.barcode, ''), coalesce(new.notes, ''));
+END;
+"""
+
+
+def get_connection() -> sqlite3.Connection:
+    settings = get_settings()
+    settings.ensure_dirs()
+    conn = sqlite3.connect(str(settings.db_path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def init_db() -> None:
+    conn = get_connection()
+    try:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_db() -> Generator[sqlite3.Connection, None, None]:
+    conn = get_connection()
+    try:
+        yield conn
+    finally:
+        conn.close()

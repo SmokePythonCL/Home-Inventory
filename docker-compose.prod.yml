@@ -1,0 +1,24 @@
+services:
+  home-inventory:
+    image: ${IMAGE_NAME:-home-inventory:latest}
+    pull_policy: never
+    container_name: home-inventory
+    network_mode: host
+    command: ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8081}"]
+    environment:
+      - SECRET_KEY=${SECRET_KEY}
+      - APP_NAME=${APP_NAME:-Inventario del Hogar}
+      - DATA_DIR=/data
+      - PORT=${PORT:-8081}
+      - LOCAL_VLM_BASE_URL=${LOCAL_VLM_BASE_URL:-}
+      - LOCAL_VLM_API_KEY=${LOCAL_VLM_API_KEY:-}
+      - LOCAL_VLM_MODEL=${LOCAL_VLM_MODEL:-}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, urllib.request; port = os.environ.get('PORT', '8081'); urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped

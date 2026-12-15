@@ -1,0 +1,614 @@
+import { FormEvent, lazy, Suspense, useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  Barcode,
+  Camera,
+  CheckCircle2,
+  Nfc,
+  Package,
+  Plus,
+  QrCode,
+  Wrench,
+  Zap,
+} from "lucide-react";
+import { Item, ItemCondition, ItemType, LocationNode, Tag } from "../types";
+import { apiFetch, ApiError } from "../utils/api";
+import {
+  extractLocationShortCode,
+  isWebNfcSupported,
+  scanLocationNfcTag,
+} from "../utils/nfc";
+
+const BarcodeScanner = lazy(() =>
+  import("../components/BarcodeScanner").then((m) => ({
+    default: m.BarcodeScanner,
+  }))
+);
+
+interface AddItemPageProps {
+  onStatsChange?: () => void;
+}
+
+export function AddItemPage({ onStatsChange }: AddItemPageProps) {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+
+  const [locations, setLocations] = useState<LocationNode[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+
+  const [itemType, setItemType] = useState<ItemType>("asset");
+  const [name, setName] = useState("");
+  const [brand, setBrand] = useState("");
+  const [model, setModel] = useState("");
+  const [serialNumber, setSerialNumber] = useState("");
+  const [barcode, setBarcode] = useState("");
+  const [locationId, setLocationId] = useState<string>(
+    searchParams.get("locationId") || ""
+  );
+  const [quantity, setQuantity] = useState("1");
+  const [unit, setUnit] = useState("unid");
+  const [minQuantity, setMinQuantity] = useState("");
+  const [condition, setCondition] = useState<ItemCondition>("bueno");
+  const [warrantyUntil, setWarrantyUntil] = useState("");
+  const [notes, setNotes] = useState("");
+  const [selectedTags, setSelectedTags] = useState<number[]>([]);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+
+  const [burstMode, setBurstMode] = useState(false);
+  const [burstCount, setBurstCount] = useState(0);
+
+  const [showScanner, setShowScanner] = useState(false);
+  const [showLocationQrScanner, setShowLocationQrScanner] = useState(false);
+  const [barcodeMatch, setBarcodeMatch] = useState<Item | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [scanningNfc, setScanningNfc] = useState(false);
+
+  useEffect(() => {
+    apiFetch<LocationNode[]>("/api/locations").then(setLocations).catch(() => {});
+    apiFetch<Tag[]>("/api/tags").then(setTags).catch(() => {});
+  }, []);
+
+  const handlePhotoChange = (file: File | null) => {
+    setPhotoFile(file);
+    if (photoPreview) URL.revokeObjectURL(photoPreview);
+    setPhotoPreview(file ? URL.createObjectURL(file) : null);
+  };
+
+  const handleBarcodeLookup = async (code: string) => {
+    setBarcode(code);
+    setShowScanner(false);
+    setBarcodeMatch(null);
+    setStatusMsg("Buscando código de barras...");
+    try {
+      const res = await apiFetch<{
+        found: boolean;
+        source: string | null;
+        local_items: Item[];
+        external: { name: string; brand: string | null } | null;
+      }>(`/api/items/lookup/${encodeURIComponent(code)}`);
+
+      if (res.local_items.length > 0) {
+        setBarcodeMatch(res.local_items[0]);
+        setStatusMsg(
+          `Producto ya existe en inventario: ${res.local_items[0].name}`
+        );
+      } else if (res.external) {
+        if (!name) setName(res.external.name);
+        if (!brand && res.external.brand) setBrand(res.external.brand);
+        setItemType("consumable");
+        setStatusMsg(`Autocompletado desde ${res.source}`);
+      } else {
+        setStatusMsg("Código no encontrado en bases externas; ingrésalo manualmente.");
+      }
+    } catch {
+      setStatusMsg(null);
+    }
+  };
+
+  const handlePlusOneExisting = async () => {
+    if (!barcodeMatch) return;
+    await apiFetch(`/api/items/${barcodeMatch.id}/adjust-stock`, {
+      method: "POST",
+      body: JSON.stringify({ delta: 1, reason: "reposicion" }),
+    });
+    setStatusMsg(`+1 sumado a "${barcodeMatch.name}"`);
+    setBarcodeMatch(null);
+    setBarcode("");
+    onStatsChange?.();
+  };
+
+  const handleReadNfcLocation = async () => {
+    setScanningNfc(true);
+    setStatusMsg("Acerca el teléfono al tag NFC de la caja...");
+    const controller = new AbortController();
+    try {
+      await scanLocationNfcTag(async (shortCode) => {
+        controller.abort();
+        try {
+          const loc = await apiFetch<LocationNode>(
+            `/api/locations/code/${shortCode}`
+          );
+          setLocationId(String(loc.id));
+          setStatusMsg(`Ubicación detectada: ${loc.full_path}`);
+        } catch {
+          setError("Tag NFC no corresponde a ninguna ubicación registrada.");
+        } finally {
+          setScanningNfc(false);
+        }
+      }, controller.signal);
+    } catch (err) {
+      setScanningNfc(false);
+      setError(err instanceof Error ? err.message : "Error leyendo NFC");
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      const created = await apiFetch<Item>("/api/items", {
+        method: "POST",
+        body: JSON.stringify({
+          item_type: itemType,
+          name,
+          brand: brand || null,
+          model: model || null,
+          serial_number: serialNumber || null,
+          barcode: barcode || null,
+          location_id: locationId ? Number(locationId) : null,
+          quantity: Number(quantity) || 1,
+          unit: unit || "unid",
+          min_quantity: minQuantity !== "" ? Number(minQuantity) : null,
+          condition,
+          warranty_until: warrantyUntil || null,
+          notes: notes || null,
+          tag_ids: selectedTags,
+        }),
+      });
+
+      if (photoFile) {
+        const fd = new FormData();
+        fd.append("file", photoFile);
+        await apiFetch(`/api/items/${created.id}/photo`, {
+          method: "POST",
+          body: fd,
+        });
+      }
+
+      onStatsChange?.();
+
+      if (burstMode) {
+        setBurstCount((c) => c + 1);
+        setName("");
+        setBrand("");
+        setModel("");
+        setSerialNumber("");
+        setBarcode("");
+        setQuantity("1");
+        setNotes("");
+        handlePhotoChange(null);
+        setStatusMsg(`Guardado "${created.name}". Listo para el siguiente.`);
+      } else {
+        navigate(`/items/${created.id}`);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Error al guardar");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="max-w-2xl mx-auto space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="text-lg font-bold">Agregar ítem</h1>
+        <button
+          type="button"
+          onClick={() => setBurstMode((b) => !b)}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+            burstMode
+              ? "bg-[#D97706] text-white border-[#D97706]"
+              : "bg-white dark:bg-[#1C2024] border-slate-200 dark:border-slate-800"
+          }`}
+        >
+          <Zap className="w-3.5 h-3.5" />
+          Modo Ráfaga {burstCount > 0 ? `(${burstCount})` : ""}
+        </button>
+      </div>
+
+      {statusMsg && (
+        <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs flex items-center justify-between gap-2">
+          <span>{statusMsg}</span>
+          {barcodeMatch && (
+            <button
+              type="button"
+              onClick={handlePlusOneExisting}
+              className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white font-semibold shrink-0"
+            >
+              +1 al stock
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
+          {error}
+        </div>
+      )}
+
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4"
+      >
+        {/* Type selector */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setItemType("asset")}
+            className={`p-3 rounded-xl border text-left flex items-center gap-2.5 ${
+              itemType === "asset"
+                ? "border-[#D97706] bg-[#D97706]/10 text-[#D97706]"
+                : "border-slate-200 dark:border-slate-800"
+            }`}
+          >
+            <Wrench className="w-5 h-5 shrink-0" />
+            <div>
+              <div className="text-sm font-semibold">Herramienta / Activo</div>
+              <div className="text-[11px] opacity-75">Prestable, con serie</div>
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setItemType("consumable")}
+            className={`p-3 rounded-xl border text-left flex items-center gap-2.5 ${
+              itemType === "consumable"
+                ? "border-[#D97706] bg-[#D97706]/10 text-[#D97706]"
+                : "border-slate-200 dark:border-slate-800"
+            }`}
+          >
+            <Package className="w-5 h-5 shrink-0" />
+            <div>
+              <div className="text-sm font-semibold">Consumible</div>
+              <div className="text-[11px] opacity-75">Con stock y compras</div>
+            </div>
+          </button>
+        </div>
+
+        {/* Location + NFC */}
+        <div>
+          <label className="block text-xs font-semibold text-slate-500 mb-1">
+            Ubicación {burstMode ? "(fijada en Modo Ráfaga)" : ""}
+          </label>
+          <div className="flex gap-2">
+            <select
+              value={locationId}
+              onChange={(e) => setLocationId(e.target.value)}
+              className="flex-1 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            >
+              <option value="">Sin ubicación asignada</option>
+              {locations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.full_path}
+                </option>
+              ))}
+            </select>
+            {isWebNfcSupported() && (
+              <button
+                type="button"
+                onClick={handleReadNfcLocation}
+                disabled={scanningNfc}
+                className="px-3 py-2.5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              >
+                <Nfc className="w-4 h-4" />
+                {scanningNfc ? "Leyendo..." : "Leer NFC"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowLocationQrScanner(true)}
+              className="px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 shrink-0"
+              title="Escanear QR de ubicación"
+            >
+              <QrCode className="w-4 h-4 text-[#2563EB]" />
+              QR
+            </button>
+          </div>
+        </div>
+
+        {/* Photo + Barcode row */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Foto principal
+            </label>
+            <label className="cursor-pointer flex items-center justify-center gap-2 h-24 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#D97706] overflow-hidden">
+              {photoPreview ? (
+                <img
+                  src={photoPreview}
+                  alt="Preview"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <Camera className="w-5 h-5 text-[#D97706]" />
+                  <span>Tomar o subir foto</span>
+                </div>
+              )}
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => handlePhotoChange(e.target.files?.[0] || null)}
+              />
+            </label>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Código de barras (EAN/UPC)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={barcode}
+                onChange={(e) => setBarcode(e.target.value)}
+                placeholder="Escanear o escribir"
+                className="flex-1 px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowScanner(true)}
+                className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm flex items-center gap-1.5"
+                title="Abrir escáner"
+              >
+                <Barcode className="w-4 h-4 text-[#D97706]" />
+              </button>
+            </div>
+            {barcode && (
+              <button
+                type="button"
+                onClick={() => handleBarcodeLookup(barcode)}
+                className="mt-1.5 text-xs text-[#2563EB] font-medium"
+              >
+                Buscar información del código →
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Name, Brand, Model */}
+        <div>
+          <label className="block text-xs font-semibold text-slate-500 mb-1">
+            Nombre *
+          </label>
+          <input
+            type="text"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="ej. Taladro percutor, Pilas AA, Llave allen..."
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Marca
+            </label>
+            <input
+              type="text"
+              value={brand}
+              onChange={(e) => setBrand(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Modelo
+            </label>
+            <input
+              type="text"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            />
+          </div>
+        </div>
+
+        {/* Quantity, Unit, Min Quantity */}
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Cantidad
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={quantity}
+              onChange={(e) => setQuantity(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Unidad
+            </label>
+            <select
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            >
+              {["unid", "caja", "metro", "litro", "kg", "par", "set"].map(
+                (u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                )
+              )}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">
+              Stock mínimo
+            </label>
+            <input
+              type="number"
+              step="any"
+              min="0"
+              value={minQuantity}
+              onChange={(e) => setMinQuantity(e.target.value)}
+              placeholder="Opcional"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            />
+          </div>
+        </div>
+
+        {/* Extra details */}
+        {!burstMode && (
+          <>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Estado
+                </label>
+                <select
+                  value={condition}
+                  onChange={(e) => setCondition(e.target.value as ItemCondition)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+                >
+                  <option value="nuevo">Nuevo</option>
+                  <option value="bueno">Bueno</option>
+                  <option value="usado">Usado</option>
+                  <option value="reparar">Por reparar</option>
+                  <option value="danado">Dañado</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  N° de serie
+                </label>
+                <input
+                  type="text"
+                  value={serialNumber}
+                  onChange={(e) => setSerialNumber(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Garantía hasta
+                </label>
+                <input
+                  type="date"
+                  value={warrantyUntil}
+                  onChange={(e) => setWarrantyUntil(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+                />
+              </div>
+            </div>
+
+            {tags.length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Etiquetas
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {tags.map((t) => {
+                    const active = selectedTags.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedTags((prev) =>
+                            active
+                              ? prev.filter((x) => x !== t.id)
+                              : [...prev, t.id]
+                          )
+                        }
+                        className={`px-2.5 py-1 rounded-full text-xs font-medium border ${
+                          active
+                            ? "bg-[#D97706] text-white border-[#D97706]"
+                            : "border-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {t.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-500 mb-1">
+                Notas
+              </label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+              />
+            </div>
+          </>
+        )}
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="w-full py-3 rounded-xl bg-[#D97706] hover:bg-[#B45309] text-white font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-60"
+        >
+          {burstMode ? <Plus className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+          {saving
+            ? "Guardando..."
+            : burstMode
+            ? "Guardar y seguir con el siguiente"
+            : "Guardar ítem"}
+        </button>
+      </form>
+
+      {showScanner && (
+        <Suspense fallback={null}>
+          <BarcodeScanner
+            onDetected={handleBarcodeLookup}
+            onClose={() => setShowScanner(false)}
+          />
+        </Suspense>
+      )}
+
+      {showLocationQrScanner && (
+        <Suspense fallback={null}>
+          <BarcodeScanner
+            onDetected={async (raw) => {
+              setShowLocationQrScanner(false);
+              const code = extractLocationShortCode(raw);
+              if (!code) {
+                setError("El QR no corresponde a una ubicación válida.");
+                return;
+              }
+              try {
+                const loc = await apiFetch<LocationNode>(
+                  `/api/locations/code/${code}`
+                );
+                setLocationId(String(loc.id));
+                setStatusMsg(`Ubicación detectada por QR: ${loc.full_path}`);
+              } catch {
+                setError("QR no corresponde a ninguna ubicación registrada.");
+              }
+            }}
+            onClose={() => setShowLocationQrScanner(false)}
+          />
+        </Suspense>
+      )}
+    </div>
+  );
+}

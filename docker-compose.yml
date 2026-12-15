@@ -1,0 +1,19 @@
+services:
+  home-inventory:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: home-inventory-dev
+    ports:
+      - "8081:8000"
+    environment:
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-prod}
+      - APP_NAME=${APP_NAME:-Inventario del Hogar}
+      - DATA_DIR=/data
+      - PORT=8000
+      - LOCAL_VLM_BASE_URL=${LOCAL_VLM_BASE_URL:-}
+      - LOCAL_VLM_API_KEY=${LOCAL_VLM_API_KEY:-}
+      - LOCAL_VLM_MODEL=${LOCAL_VLM_MODEL:-}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
