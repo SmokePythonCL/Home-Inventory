@@ -1,15 +1,33 @@
 import os
+import secrets
 from pathlib import Path
 from functools import lru_cache
 
 
+def _resolve_secret_key(data_dir: Path) -> str:
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_file = data_dir / ".secret_key"
+    if key_file.is_file():
+        stored = key_file.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    data_dir.mkdir(parents=True, exist_ok=True)
+    generated = secrets.token_hex(32)
+    key_file.write_text(generated, encoding="utf-8")
+    try:
+        key_file.chmod(0o600)
+    except OSError:
+        pass
+    return generated
+
+
 class Settings:
     def __init__(self) -> None:
-        self.secret_key: str = os.environ.get(
-            "SECRET_KEY", "dev-insecure-secret-key-change-me"
-        )
-        self.app_name: str = os.environ.get("APP_NAME", "Inventario del Hogar")
         self.data_dir: Path = Path(os.environ.get("DATA_DIR", "/data"))
+        self.secret_key: str = _resolve_secret_key(self.data_dir)
+        self.app_name: str = os.environ.get("APP_NAME", "Inventario del Hogar")
         self.port: int = int(os.environ.get("PORT", "8081"))
         self.local_vlm_base_url: str = os.environ.get("LOCAL_VLM_BASE_URL", "").strip()
         self.local_vlm_api_key: str = os.environ.get("LOCAL_VLM_API_KEY", "").strip()

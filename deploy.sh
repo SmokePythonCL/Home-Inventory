@@ -109,7 +109,12 @@ else
 fi
 
 echo "==> Sincronizando docker-compose.prod.yml y reiniciando servicio en $SSH_TARGET..."
-ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p $DEPLOY_DIR/data"
+ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "mkdir -p $DEPLOY_DIR/data && \
+  if [ ! -f $DEPLOY_DIR/.env ]; then \
+    KEY=\$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null || openssl rand -hex 32); \
+    printf 'SECRET_KEY=%s\nAPP_NAME=Inventario del Hogar\nDATA_DIR=/data\nPORT=%s\n' \"\$KEY\" '${APP_PORT}' > $DEPLOY_DIR/.env; \
+    echo '    .env generado automáticamente en $DEPLOY_DIR/.env'; \
+  fi"
 scp -P "$DEPLOY_SSH_PORT" docker-compose.prod.yml "${SSH_TARGET}:${DEPLOY_DIR}/docker-compose.prod.yml"
 
 ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd $DEPLOY_DIR && \
