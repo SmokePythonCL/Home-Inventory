@@ -13,10 +13,10 @@ def _resolve_secret_key(data_dir: Path) -> str:
         stored = key_file.read_text(encoding="utf-8").strip()
         if stored:
             return stored
-    data_dir.mkdir(parents=True, exist_ok=True)
     generated = secrets.token_hex(32)
-    key_file.write_text(generated, encoding="utf-8")
     try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        key_file.write_text(generated, encoding="utf-8")
         key_file.chmod(0o600)
     except OSError:
         pass
