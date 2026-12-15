@@ -121,7 +121,7 @@ ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd $DEPLOY_DIR && \
   IMAGE_NAME='$IMAGE_NAME' docker compose -f docker-compose.prod.yml up -d --force-recreate && \
   docker image prune -f >/dev/null && \
   sleep 2 && \
-  curl -fsS http://127.0.0.1:${APP_PORT}/api/health"
+  docker exec home-inventory python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:${APP_PORT}/api/health', timeout=5).read().decode())\""
 
 echo ""
 echo "==> Despliegue completado con éxito en $SSH_TARGET (puerto $APP_PORT)."
