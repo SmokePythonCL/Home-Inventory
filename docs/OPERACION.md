@@ -52,7 +52,7 @@ En el teléfono (dentro del directorio de despliegue, por ejemplo `~/home-invent
 En lugar de compilar en GitHub Actions o dentro del teléfono, el script `./deploy.sh` realiza todo desde este computador (`x86_64`):
 
 1. Ejecuta `pytest` (backend) y `npm run build` (frontend).
-2. Compila el frontend de forma nativa en `x86_64` (`--platform=$BUILDPLATFORM`) y empaqueta la imagen final para `linux/arm64` con wheels precompilados (`--only-binary=:all:`).
+2. Compila el frontend y resuelve los *wheels* binarios Python 3.12 para `linux/arm64` de forma nativa en `x86_64` (`--platform=$BUILDPLATFORM`), sin ejecutar comandos dentro de QEMU ni requerir `binfmt_misc`.
 3. Transfiere la imagen comprimida con `zstd` (o `gzip` como respaldo automático) directo por SSH:
    ```
    podman save | zstd | ssh <telefono> "zstd -d | docker load"
