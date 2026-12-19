@@ -18,6 +18,14 @@ services:
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
       - GEMINI_THINKING_LEVEL=${GEMINI_THINKING_LEVEL:-low}
       - AI_TIMEOUT_SECONDS=${AI_TIMEOUT_SECONDS:-45}
+      - MAIL_IMAP_HOST=${MAIL_IMAP_HOST:-imap.gmail.com}
+      - MAIL_IMAP_PORT=${MAIL_IMAP_PORT:-993}
+      - MAIL_IMAP_USER=${MAIL_IMAP_USER:-}
+      - MAIL_IMAP_PASSWORD=${MAIL_IMAP_PASSWORD:-}
+      - MAIL_IMAP_FOLDER=${MAIL_IMAP_FOLDER:-Compras}
+      - MAIL_POLL_MINUTES=${MAIL_POLL_MINUTES:-15}
+      - MAIL_INITIAL_DAYS=${MAIL_INITIAL_DAYS:-30}
+      - MAIL_MAX_PER_SYNC=${MAIL_MAX_PER_SYNC:-20}
     volumes:
       - ./data:/data
     healthcheck:

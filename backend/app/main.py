@@ -12,8 +12,9 @@ from app.auth import get_current_user
 from app.config import get_settings
 from app.database import init_db
 from app.errors import DomainError
-from app.routers import ai, auth, import_export, items, loans, locations, search, stats, tags
+from app.routers import ai, auth, import_export, inbox, items, loans, locations, search, stats, tags
 from app.services.backup import maybe_run_weekly_backup
+from app.services.mail_ingest import mail_poll_loop
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -40,11 +41,14 @@ async def lifespan(_: FastAPI):
         maybe_run_weekly_backup()
     except Exception:
         logger.exception("Falló el respaldo semanal")
-    task = asyncio.create_task(_weekly_backup_loop())
+    tasks = [asyncio.create_task(_weekly_backup_loop())]
+    if cfg.mail_enabled:
+        tasks.append(asyncio.create_task(mail_poll_loop()))
     try:
         yield
     finally:
-        task.cancel()
+        for task in tasks:
+            task.cancel()
 
 
 settings = get_settings()
@@ -65,6 +69,7 @@ app.include_router(import_export.router)
 app.include_router(stats.router)
 app.include_router(search.router)
 app.include_router(ai.router)
+app.include_router(inbox.router)
 
 
 @app.get("/api/health")

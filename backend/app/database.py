@@ -204,9 +204,70 @@ def _migration_trigram_search(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE mail_state (
+            folder TEXT PRIMARY KEY,
+            uidvalidity INTEGER,
+            last_uid INTEGER NOT NULL DEFAULT 0,
+            last_sync_at TEXT,
+            last_error TEXT
+        );
+
+        CREATE TABLE inbox_purchases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id TEXT NOT NULL UNIQUE,
+            subject TEXT,
+            sender TEXT,
+            received_at TEXT,
+            body_text TEXT,
+            merchant TEXT,
+            order_id TEXT,
+            purchase_date TEXT,
+            currency TEXT,
+            total REAL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'imported', 'ignored', 'error')),
+            error TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX idx_inbox_purchases_status ON inbox_purchases(status);
+
+        CREATE TABLE inbox_purchase_lines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purchase_id INTEGER NOT NULL REFERENCES inbox_purchases(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL,
+            brand TEXT,
+            model TEXT,
+            quantity REAL NOT NULL DEFAULT 1,
+            unit TEXT,
+            unit_price REAL,
+            item_type TEXT CHECK (item_type IN ('asset', 'consumable')),
+            matched_item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'created', 'added', 'discarded')),
+            result_item_id INTEGER REFERENCES items(id) ON DELETE SET NULL
+        );
+        CREATE INDEX idx_inbox_lines_purchase ON inbox_purchase_lines(purchase_id);
+
+        CREATE TABLE inbox_purchase_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            purchase_id INTEGER NOT NULL REFERENCES inbox_purchases(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            mime_type TEXT NOT NULL
+        );
+        """
+    )
+
+
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_trigram_search,
+    _migration_mail_inbox,
 ]
 
 

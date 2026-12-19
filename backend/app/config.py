@@ -38,9 +38,22 @@ class Settings:
         self.gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
         self.gemini_thinking_level: str = os.environ.get("GEMINI_THINKING_LEVEL", "low").strip()
         self.ai_timeout_seconds: float = float(os.environ.get("AI_TIMEOUT_SECONDS", "45"))
+        # Purchases from email: IMAP over one folder/label, read-only.
+        self.mail_imap_host: str = os.environ.get("MAIL_IMAP_HOST", "imap.gmail.com").strip()
+        self.mail_imap_port: int = int(os.environ.get("MAIL_IMAP_PORT", "993"))
+        self.mail_imap_user: str = os.environ.get("MAIL_IMAP_USER", "").strip()
+        self.mail_imap_password: str = os.environ.get("MAIL_IMAP_PASSWORD", "").strip()
+        self.mail_imap_folder: str = os.environ.get("MAIL_IMAP_FOLDER", "Compras").strip()
+        self.mail_poll_minutes: int = int(os.environ.get("MAIL_POLL_MINUTES", "15"))
+        self.mail_initial_days: int = int(os.environ.get("MAIL_INITIAL_DAYS", "30"))
+        self.mail_max_per_sync: int = int(os.environ.get("MAIL_MAX_PER_SYNC", "20"))
         self.cookie_name: str = "hi_session"
         self.token_expire_days: int = 30
         self.max_attachment_bytes: int = 15 * 1024 * 1024
+
+    @property
+    def mail_enabled(self) -> bool:
+        return bool(self.mail_imap_user and self.mail_imap_password)
 
     @property
     def db_path(self) -> Path:

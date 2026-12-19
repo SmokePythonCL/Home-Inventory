@@ -33,6 +33,9 @@ const ImportExportPage = lazy(() =>
     default: m.ImportExportPage,
   }))
 );
+const InboxPage = lazy(() =>
+  import("./pages/InboxPage").then((m) => ({ default: m.InboxPage }))
+);
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -44,6 +47,7 @@ export default function App() {
   const [needsSetup, setNeedsSetup] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [lowStockCount, setLowStockCount] = useState(0);
+  const [inboxPendingCount, setInboxPendingCount] = useState(0);
   const [theme, setTheme] = useState<ThemeMode>(
     () => (localStorage.getItem("hi_theme") as ThemeMode) || "system"
   );
@@ -71,6 +75,7 @@ export default function App() {
     try {
       const stats = await apiFetch<StatsResponse>("/api/stats");
       setLowStockCount(stats.low_stock_count);
+      setInboxPendingCount(stats.inbox_pending_count);
     } catch {
       // ignore
     }
@@ -117,6 +122,7 @@ export default function App() {
       <Layout
         user={user}
         lowStockCount={lowStockCount}
+        inboxPendingCount={inboxPendingCount}
         onLogout={handleLogout}
       >
         <Suspense
@@ -151,6 +157,10 @@ export default function App() {
               element={<LoansPage onStatsChange={refreshStats} />}
             />
             <Route path="/import-export" element={<ImportExportPage />} />
+            <Route
+              path="/inbox"
+              element={<InboxPage onStatsChange={refreshStats} />}
+            />
             <Route
               path="/settings"
               element={

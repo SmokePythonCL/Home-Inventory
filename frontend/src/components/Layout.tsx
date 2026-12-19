@@ -4,6 +4,7 @@ import {
   Archive,
   FolderTree,
   Handshake,
+  Inbox,
   LogOut,
   Menu,
   PackagePlus,
@@ -18,6 +19,7 @@ import { GlobalSearch } from "./GlobalSearch";
 interface LayoutProps {
   user: User;
   lowStockCount: number;
+  inboxPendingCount: number;
   onLogout: () => void;
   children: ReactNode;
 }
@@ -25,6 +27,7 @@ interface LayoutProps {
 export function Layout({
   user,
   lowStockCount,
+  inboxPendingCount,
   onLogout,
   children,
 }: LayoutProps) {
@@ -121,6 +124,23 @@ export function Layout({
             Préstamos
           </NavLink>
           <NavLink
+            to="/inbox"
+            className={({ isActive }) =>
+              `px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
+                isActive
+                  ? "bg-[#D97706]/15 text-[#D97706]"
+                  : "hover:bg-slate-100 dark:hover:bg-slate-800"
+              }`
+            }
+          >
+            Correo
+            {inboxPendingCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[11px] rounded-full bg-[#2563EB] text-white font-bold">
+                {inboxPendingCount}
+              </span>
+            )}
+          </NavLink>
+          <NavLink
             to="/import-export"
             className={({ isActive }) =>
               `px-3 py-1.5 rounded-lg text-sm font-medium ${
@@ -195,7 +215,14 @@ export function Layout({
             onClick={() => setMoreOpen(true)}
             className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium py-1.5 px-2 text-slate-500 dark:text-slate-400"
           >
-            <Menu className="w-5 h-5" />
+            <div className="relative">
+              <Menu className="w-5 h-5" />
+              {inboxPendingCount > 0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-4 h-4 px-1 rounded-full bg-[#2563EB] text-white text-[10px] font-bold flex items-center justify-center">
+                  {inboxPendingCount}
+                </span>
+              )}
+            </div>
             <span>Más</span>
           </button>
         </div>
@@ -231,6 +258,22 @@ export function Layout({
             >
               <Handshake className="w-5 h-5 text-[#2563EB]" />
               <span className="font-medium">Préstamos de herramientas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                navigate("/inbox");
+              }}
+              className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <Inbox className="w-5 h-5 text-[#D97706]" />
+              <span className="font-medium flex-1">Compras por correo</span>
+              {inboxPendingCount > 0 && (
+                <span className="px-2 py-0.5 text-xs rounded-full bg-[#2563EB] text-white font-bold">
+                  {inboxPendingCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
