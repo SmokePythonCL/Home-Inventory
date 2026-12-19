@@ -66,6 +66,9 @@ def get_stats(
         "expiring_warranties": expiring_warranties,
         "backup": get_backup_info(),
         "ai_enabled": ai_enabled(),
+        "inbox_pending_count": db.execute(
+            "SELECT COUNT(*) FROM inbox_purchases WHERE status = 'pending'"
+        ).fetchone()[0],
     }
 
 

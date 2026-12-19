@@ -129,6 +129,7 @@ export interface StatsResponse {
     age_days: number | null;
   };
   ai_enabled: boolean;
+  inbox_pending_count: number;
 }
 
 export interface ItemSuggestion {
@@ -162,4 +163,54 @@ export interface AiCaptureResponse {
     quantity: number;
     unit: string;
   }>;
+}
+
+export type InboxStatus = "pending" | "imported" | "ignored" | "error";
+
+export interface InboxLine {
+  id: number;
+  purchase_id: number;
+  position: number;
+  name: string;
+  brand: string | null;
+  model: string | null;
+  quantity: number;
+  unit: string | null;
+  unit_price: number | null;
+  item_type: ItemType | null;
+  matched_item_id: number | null;
+  matched_item_name: string | null;
+  matched_item_brand: string | null;
+  matched_item_quantity: number | null;
+  matched_item_unit: string | null;
+  status: "pending" | "created" | "added" | "discarded";
+  result_item_id: number | null;
+}
+
+export interface InboxPurchase {
+  id: number;
+  message_id: string;
+  subject: string | null;
+  sender: string | null;
+  received_at: string | null;
+  merchant: string | null;
+  order_id: string | null;
+  purchase_date: string | null;
+  currency: string | null;
+  total: number | null;
+  status: InboxStatus;
+  error: string | null;
+  lines: InboxLine[];
+  files: Array<{ id: number; filename: string; file_path: string; mime_type: string }>;
+}
+
+export interface MailStatus {
+  enabled: boolean;
+  ai_enabled: boolean;
+  account: string | null;
+  folder: string;
+  poll_minutes: number;
+  last_sync_at: string | null;
+  last_error: string | null;
+  pending_count: number;
 }

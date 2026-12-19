@@ -161,3 +161,44 @@ class ItemSuggestion(BaseModel):
     notes: Optional[str] = Field(default=None, description="Especificaciones útiles: potencia, voltaje, medidas, capacidad")
     suggested_tags: list[str] = Field(default_factory=list, description="1 a 3 categorías cortas, ej. 'eléctrica', 'jardín'")
     confidence: Optional[float] = Field(default=None, ge=0, le=1)
+
+
+# --- Mail inbox ---
+class PurchaseLine(BaseModel):
+    name: str = Field(description="Nombre genérico del producto en español, sin la marca")
+    brand: Optional[str] = None
+    model: Optional[str] = None
+    quantity: float = Field(default=1, gt=0)
+    unit: Optional[str] = Field(default=None, description="unid, caja, paquete, kg, L...")
+    unit_price: Optional[float] = Field(default=None, ge=0, description="Precio unitario en la moneda del correo")
+    item_type: Optional[ItemType] = Field(
+        default=None, description="asset = herramienta o equipo duradero; consumable = se gasta"
+    )
+
+
+class PurchaseExtraction(BaseModel):
+    is_purchase: bool = Field(description="true solo si el correo confirma una compra o pedido con productos")
+    merchant: Optional[str] = None
+    order_id: Optional[str] = None
+    purchase_date: Optional[str] = Field(default=None, description="YYYY-MM-DD")
+    currency: Optional[str] = Field(default=None, description="Código ISO, ej. CLP, USD")
+    total: Optional[float] = Field(default=None, ge=0)
+    items: list[PurchaseLine] = Field(default_factory=list)
+
+
+InboxLineAction = Literal["create", "add", "discard"]
+
+
+class InboxLineDecision(BaseModel):
+    line_id: int
+    action: InboxLineAction
+    item_id: Optional[int] = Field(default=None, description="Ítem existente al que sumar stock (action=add)")
+    location_id: Optional[int] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    item_type: Optional[ItemType] = None
+    quantity: Optional[float] = Field(default=None, gt=0)
+
+
+class InboxImportRequest(BaseModel):
+    lines: list[InboxLineDecision] = Field(min_length=1)
+    attach_receipt: bool = True
