@@ -12,6 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
 from app.config import get_settings  # noqa: E402
 from app.database import init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.ratelimit import login_limiter  # noqa: E402
 
 
 @pytest.fixture()
@@ -19,6 +20,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-pytest-with-32-plus-bytes")
     get_settings.cache_clear()
+    login_limiter.reset()
     init_db()
     with TestClient(app) as c:
         yield c

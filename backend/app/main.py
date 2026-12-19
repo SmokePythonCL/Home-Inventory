@@ -4,15 +4,19 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import init_db
-from app.routers import auth, import_export, items, loans, locations, stats, tags
+from app.errors import DomainError
+from app.routers import auth, import_export, items, loans, locations, search, stats, tags
 from app.services.backup import maybe_run_weekly_backup
+
+
+logger = logging.getLogger("uvicorn.error")
 
 
 async def _weekly_backup_loop() -> None:
@@ -21,21 +25,21 @@ async def _weekly_backup_loop() -> None:
         try:
             maybe_run_weekly_backup()
         except Exception:
-            pass
+            logger.exception("Falló el respaldo semanal")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     cfg = get_settings()
     if cfg.secret_key == "dev-insecure-secret-key-change-me" or len(cfg.secret_key) < 32:
-        logging.getLogger("uvicorn.error").warning(
+        logger.warning(
             "SECRET_KEY insegura o corta (<32 bytes). Configura una clave aleatoria larga en .env."
         )
     init_db()
     try:
         maybe_run_weekly_backup()
     except Exception:
-        pass
+        logger.exception("Falló el respaldo semanal")
     task = asyncio.create_task(_weekly_backup_loop())
     try:
         yield
@@ -46,6 +50,12 @@ async def lifespan(_: FastAPI):
 settings = get_settings()
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
 
+
+@app.exception_handler(DomainError)
+async def domain_error_handler(_: Request, exc: DomainError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 app.include_router(auth.router)
 app.include_router(locations.router)
 app.include_router(items.router)
@@ -53,6 +63,7 @@ app.include_router(loans.router)
 app.include_router(tags.router)
 app.include_router(import_export.router)
 app.include_router(stats.router)
+app.include_router(search.router)
 
 
 @app.get("/api/health")

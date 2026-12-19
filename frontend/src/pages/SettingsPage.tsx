@@ -232,7 +232,8 @@ export function SettingsPage({
         </div>
       </div>
 
-      {/* Weekly Backup */}
+      {/* Weekly Backup (admin only: the zip contains the full database) */}
+      {user.role === "admin" && (
       <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -286,6 +287,7 @@ export function SettingsPage({
           </div>
         )}
       </div>
+      )}
 
       {/* Tags */}
       <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">

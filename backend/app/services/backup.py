@@ -1,3 +1,4 @@
+import logging
 import os
 import shutil
 import sqlite3
@@ -9,6 +10,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 BACKUP_FILENAME = "inventory-backup-latest.zip"
 WEEK_SECONDS = 7 * 24 * 3600
@@ -159,7 +162,7 @@ def restore_backup_zip(zip_bytes: bytes) -> dict[str, int]:
             try:
                 create_backup_zip()
             except Exception:
-                pass
+                logger.exception("No se pudo crear el respaldo de seguridad previo a restaurar")
 
         src_conn = sqlite3.connect(str(candidate_db))
         dst_conn = sqlite3.connect(str(settings.db_path))
@@ -168,6 +171,11 @@ def restore_backup_zip(zip_bytes: bytes) -> dict[str, int]:
         finally:
             dst_conn.close()
             src_conn.close()
+
+        # A backup from an older version lacks newer tables and indexes.
+        from app.database import init_db
+
+        init_db()
 
         restored_photos = _replace_dir_contents(extract_dir / "photos", settings.photos_dir)
         restored_attachments = _replace_dir_contents(
