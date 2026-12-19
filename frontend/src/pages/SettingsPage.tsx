@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { StatsResponse, Tag, User } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
+import { McpConnections } from "../components/McpConnections";
 
 interface SettingsPageProps {
   user: User;
@@ -288,6 +289,8 @@ export function SettingsPage({
         )}
       </div>
       )}
+
+      {user.role === "admin" && <McpConnections />}
 
       {/* Tags */}
       <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">

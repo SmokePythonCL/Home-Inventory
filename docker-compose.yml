@@ -14,6 +14,14 @@ services:
       - LOCAL_VLM_BASE_URL=${LOCAL_VLM_BASE_URL:-}
       - LOCAL_VLM_API_KEY=${LOCAL_VLM_API_KEY:-}
       - LOCAL_VLM_MODEL=${LOCAL_VLM_MODEL:-}
+      - AI_PROVIDER=${AI_PROVIDER:-auto}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - GEMINI_THINKING_LEVEL=${GEMINI_THINKING_LEVEL:-low}
+      - MAIL_IMAP_USER=${MAIL_IMAP_USER:-}
+      - MAIL_IMAP_PASSWORD=${MAIL_IMAP_PASSWORD:-}
+      - MAIL_IMAP_FOLDER=${MAIL_IMAP_FOLDER:-Compras}
+      - PUBLIC_URL=${PUBLIC_URL:-}
     volumes:
       - ./data:/data
     restart: unless-stopped

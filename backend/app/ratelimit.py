@@ -74,3 +74,34 @@ class LoginRateLimiter:
 
 
 login_limiter = LoginRateLimiter()
+
+
+class SlidingWindowLimiter:
+    """At most `limit` hits per key in the last `window` seconds."""
+
+    def __init__(self, limit: int, window: float) -> None:
+        self.limit = limit
+        self.window = window
+        self._hits: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def hit(self, key: str) -> Optional[int]:
+        """Records a hit. Returns seconds to wait if over the limit, else None."""
+        now = time.monotonic()
+        with self._lock:
+            stamps = [t for t in self._hits.get(key, []) if now - t < self.window]
+            if len(stamps) >= self.limit:
+                self._hits[key] = stamps
+                return int(self.window - (now - stamps[0])) + 1
+            stamps.append(now)
+            self._hits[key] = stamps
+            return None
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+oauth_register_limiter = SlidingWindowLimiter(20, 60)
+oauth_token_limiter = SlidingWindowLimiter(30, 60)
+mcp_request_limiter = SlidingWindowLimiter(120, 60)

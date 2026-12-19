@@ -26,6 +26,7 @@ services:
       - MAIL_POLL_MINUTES=${MAIL_POLL_MINUTES:-15}
       - MAIL_INITIAL_DAYS=${MAIL_INITIAL_DAYS:-30}
       - MAIL_MAX_PER_SYNC=${MAIL_MAX_PER_SYNC:-20}
+      - PUBLIC_URL=${PUBLIC_URL:-}
     volumes:
       - ./data:/data
     healthcheck:
