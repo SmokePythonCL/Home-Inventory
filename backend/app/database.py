@@ -1,6 +1,9 @@
+import logging
 import sqlite3
-from typing import Generator
+from typing import Callable, Generator
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 SCHEMA_SQL = """
@@ -157,11 +160,71 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _migration_trigram_search(conn: sqlite3.Connection) -> None:
+    """Substring/typo-tolerant index next to the word-prefix items_fts."""
+    try:
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE items_search_tri USING fts5(
+                name, brand, model, notes,
+                content='items', content_rowid='id',
+                tokenize='trigram remove_diacritics 1'
+            )
+            """
+        )
+    except sqlite3.OperationalError:
+        # SQLite < 3.45 has trigram but not remove_diacritics for it.
+        logger.warning("SQLite %s sin trigram remove_diacritics; se usa trigram simple", sqlite3.sqlite_version)
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE items_search_tri USING fts5(
+                name, brand, model, notes,
+                content='items', content_rowid='id',
+                tokenize='trigram'
+            )
+            """
+        )
+    cols = "name, brand, model, notes"
+    new_vals = "coalesce(new.name, ''), coalesce(new.brand, ''), coalesce(new.model, ''), coalesce(new.notes, '')"
+    old_vals = new_vals.replace("new.", "old.")
+    conn.executescript(
+        f"""
+        CREATE TRIGGER items_tri_ai AFTER INSERT ON items BEGIN
+            INSERT INTO items_search_tri(rowid, {cols}) VALUES (new.id, {new_vals});
+        END;
+        CREATE TRIGGER items_tri_ad AFTER DELETE ON items BEGIN
+            INSERT INTO items_search_tri(items_search_tri, rowid, {cols}) VALUES ('delete', old.id, {old_vals});
+        END;
+        CREATE TRIGGER items_tri_au AFTER UPDATE ON items BEGIN
+            INSERT INTO items_search_tri(items_search_tri, rowid, {cols}) VALUES ('delete', old.id, {old_vals});
+            INSERT INTO items_search_tri(rowid, {cols}) VALUES (new.id, {new_vals});
+        END;
+        INSERT INTO items_search_tri(items_search_tri) VALUES ('rebuild');
+        """
+    )
+
+
+# Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
+MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
+    _migration_trigram_search,
+]
+
+
+def run_migrations(conn: sqlite3.Connection) -> None:
+    current = conn.execute("PRAGMA user_version").fetchone()[0]
+    for version, migration in enumerate(MIGRATIONS[current:], start=current + 1):
+        logger.info("Aplicando migración de base de datos %s (%s)", version, migration.__name__)
+        migration(conn)
+        conn.execute(f"PRAGMA user_version = {version}")
+        conn.commit()
+
+
 def init_db() -> None:
     conn = get_connection()
     try:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
+        run_migrations(conn)
     finally:
         conn.close()
 

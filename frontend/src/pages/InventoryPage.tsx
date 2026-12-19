@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   CheckSquare,
@@ -28,7 +28,9 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
   const [page, setPage] = useState(1);
   const pageSize = 24;
 
-  const [q, setQ] = useState("");
+  const [searchParams] = useSearchParams();
+  const urlQuery = searchParams.get("q") || "";
+  const [q, setQ] = useState(urlQuery);
   const [itemType, setItemType] = useState<string>("");
   const [locationId, setLocationId] = useState<string>("");
   const [tagId, setTagId] = useState<string>("");
@@ -36,6 +38,14 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
   const [loanedOnly, setLoanedOnly] = useState(false);
   const [withoutPhoto, setWithoutPhoto] = useState(false);
   const [sort, setSort] = useState("updated_desc");
+
+  // "Ver todos" from the global search navigates here with ?q=
+  useEffect(() => {
+    if (urlQuery) {
+      setQ(urlQuery);
+      setPage(1);
+    }
+  }, [urlQuery]);
   const [viewMode, setViewMode] = useState<"grid" | "list">("list");
   const [showFilters, setShowFilters] = useState(false);
 
@@ -58,7 +68,8 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
       const params = new URLSearchParams({
         page: String(page),
         page_size: String(pageSize),
-        sort,
+        // With a query, the default order is by relevance.
+        sort: q.trim() && sort === "updated_desc" ? "relevance" : sort,
       });
       if (q.trim()) params.set("q", q.trim());
       if (itemType) params.set("item_type", itemType);
@@ -324,7 +335,7 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
               onChange={(e) => setSort(e.target.value)}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-transparent"
             >
-              <option value="updated_desc">Recientes</option>
+              <option value="updated_desc">{q.trim() ? "Relevancia" : "Recientes"}</option>
               <option value="name_asc">Nombre (A-Z)</option>
               <option value="quantity_asc">Menor stock</option>
               <option value="created_desc">Últimos agregados</option>

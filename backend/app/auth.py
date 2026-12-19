@@ -107,3 +107,34 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
             detail="Se requieren permisos de administrador",
         )
     return user
+
+
+class LoginBlockedError(Exception):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Demasiados intentos fallidos")
+        self.retry_after = retry_after
+
+
+def authenticate(
+    db: sqlite3.Connection, username: str, password: str, request: Request
+) -> Optional[dict[str, Any]]:
+    """Checks credentials with brute-force protection. None on bad credentials."""
+    from app.ratelimit import client_ip, login_limiter
+
+    ip = client_ip(request)
+    clean_username = username.strip()
+    wait = login_limiter.retry_after(ip, clean_username)
+    if wait:
+        raise LoginBlockedError(wait)
+
+    row = db.execute(
+        "SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE lower(username) = lower(?)",
+        (clean_username,),
+    ).fetchone()
+    if not row or not verify_password(password, row["password_hash"]):
+        login_limiter.record_failure(ip, clean_username)
+        return None
+    login_limiter.record_success(ip, clean_username)
+    user = dict(row)
+    user.pop("password_hash")
+    return user

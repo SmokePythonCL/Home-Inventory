@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { User } from "../types";
+import { GlobalSearch } from "./GlobalSearch";
 
 interface LayoutProps {
   user: User;
@@ -61,6 +62,8 @@ export function Layout({
           </div>
         </button>
 
+        <div className="flex items-center gap-2">
+        <GlobalSearch />
         {/* Desktop quick links */}
         <nav className="hidden md:flex items-center gap-1">
           <NavLink
@@ -148,6 +151,7 @@ export function Layout({
             + Agregar
           </NavLink>
         </nav>
+        </div>
       </header>
 
       {/* Main Content */}

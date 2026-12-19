@@ -71,13 +71,13 @@ def get_stats(
 
 
 @router.post("/api/backup/run")
-def run_backup(_: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def run_backup(_: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     create_backup_zip()
     return get_backup_info()
 
 
 @router.get("/api/backup/download")
-def download_backup(_: dict[str, Any] = Depends(get_current_user)) -> FileResponse:
+def download_backup(_: dict[str, Any] = Depends(require_admin)) -> FileResponse:
     path = get_backup_path()
     if not path.exists():
         create_backup_zip()

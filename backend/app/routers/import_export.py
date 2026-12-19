@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.routers.locations import get_location_helpers
+from app.services.locations import get_location_helpers
 from app.services.excel import (
     export_items_csv,
     export_items_json,

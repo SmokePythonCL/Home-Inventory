@@ -1,20 +1,20 @@
-import re
 import sqlite3
 from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.routers.locations import get_descendant_ids, get_location_helpers
 from app.schemas import (
     BulkUpdateItemsRequest,
     ItemCreate,
     ItemUpdate,
     StockAdjustRequest,
 )
+from app.services import items as item_service
 from app.services.barcode import is_valid_ean_upc, lookup_barcode_external
+from app.services.items import ItemFilters, enrich_items
+from app.services.locations import ensure_location_exists
 from app.services.media import (
-    analyze_photo_vlm,
     delete_attachment_file,
     delete_photo,
     save_attachment,
@@ -22,70 +22,6 @@ from app.services.media import (
 )
 
 router = APIRouter(prefix="/api/items", tags=["items"])
-
-
-def _build_fts_query(raw_q: str) -> str:
-    tokens = [t for t in re.split(r"\s+", raw_q.strip()) if t]
-    safe_tokens = []
-    for tok in tokens:
-        cleaned = re.sub(r'["\'()*^:]', "", tok)
-        if cleaned:
-            safe_tokens.append(f'"{cleaned}"*')
-    return " ".join(safe_tokens)
-
-
-def _enrich_items(
-    db: sqlite3.Connection, rows: list[sqlite3.Row]
-) -> list[dict[str, Any]]:
-    if not rows:
-        return []
-    _, _, path_cache = get_location_helpers(db)
-    item_ids = [r["id"] for r in rows]
-    placeholders = ",".join("?" for _ in item_ids)
-
-    tag_rows = db.execute(
-        f"""
-        SELECT it.item_id, t.id, t.name, t.color
-        FROM item_tags it
-        JOIN tags t ON t.id = it.tag_id
-        WHERE it.item_id IN ({placeholders})
-        ORDER BY t.name COLLATE NOCASE ASC
-        """,
-        item_ids,
-    ).fetchall()
-    tags_by_item: dict[int, list[dict[str, Any]]] = {}
-    for tr in tag_rows:
-        tags_by_item.setdefault(tr["item_id"], []).append(
-            {"id": tr["id"], "name": tr["name"], "color": tr["color"]}
-        )
-
-    loan_rows = db.execute(
-        f"""
-        SELECT item_id, borrower_name, due_date
-        FROM loans
-        WHERE item_id IN ({placeholders}) AND returned_at IS NULL
-        """,
-        item_ids,
-    ).fetchall()
-    active_loan_by_item = {
-        lr["item_id"]: {"borrower_name": lr["borrower_name"], "due_date": lr["due_date"]}
-        for lr in loan_rows
-    }
-
-    result = []
-    for r in rows:
-        d = dict(r)
-        lid = d.get("location_id")
-        d["location_path"] = path_cache.get(lid) if lid else None
-        d["tags"] = tags_by_item.get(d["id"], [])
-        active_loan = active_loan_by_item.get(d["id"])
-        d["is_loaned"] = active_loan is not None
-        d["active_loan"] = active_loan
-        d["is_low_stock"] = (
-            d["min_quantity"] is not None and d["quantity"] <= d["min_quantity"]
-        )
-        result.append(d)
-    return result
 
 
 @router.get("")
@@ -104,81 +40,17 @@ def list_items(
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    where: list[str] = []
-    params: list[Any] = []
-    joins: list[str] = []
-
-    fts_query = _build_fts_query(q) if q and q.strip() else ""
-    if fts_query:
-        joins.append("JOIN items_fts fts ON fts.rowid = i.id")
-        where.append("items_fts MATCH ?")
-        params.append(fts_query)
-
-    if location_id is not None:
-        if include_children:
-            loc_ids = get_descendant_ids(db, location_id)
-            ph = ",".join("?" for _ in loc_ids)
-            where.append(f"i.location_id IN ({ph})")
-            params.extend(loc_ids)
-        else:
-            where.append("i.location_id = ?")
-            params.append(location_id)
-
-    if item_type in ("asset", "consumable"):
-        where.append("i.item_type = ?")
-        params.append(item_type)
-
-    if tag_id is not None:
-        joins.append("JOIN item_tags it_filter ON it_filter.item_id = i.id")
-        where.append("it_filter.tag_id = ?")
-        params.append(tag_id)
-
-    if low_stock_only:
-        where.append("i.min_quantity IS NOT NULL AND i.quantity <= i.min_quantity")
-
-    if loaned_only:
-        where.append(
-            "EXISTS (SELECT 1 FROM loans l WHERE l.item_id = i.id AND l.returned_at IS NULL)"
-        )
-
-    if without_photo:
-        where.append("(i.photo_path IS NULL OR i.photo_path = '')")
-
-    join_sql = " ".join(joins)
-    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
-
-    sort_map = {
-        "updated_desc": "i.updated_at DESC, i.id DESC",
-        "created_desc": "i.created_at DESC, i.id DESC",
-        "name_asc": "i.name COLLATE NOCASE ASC, i.id ASC",
-        "quantity_asc": "i.quantity ASC, i.name COLLATE NOCASE ASC",
-    }
-    order_sql = sort_map.get(sort, sort_map["updated_desc"])
-
-    total = db.execute(
-        f"SELECT COUNT(DISTINCT i.id) FROM items i {join_sql} {where_sql}",
-        params,
-    ).fetchone()[0]
-
-    offset = (page - 1) * page_size
-    rows = db.execute(
-        f"""
-        SELECT DISTINCT i.*
-        FROM items i
-        {join_sql}
-        {where_sql}
-        ORDER BY {order_sql}
-        LIMIT ? OFFSET ?
-        """,
-        [*params, page_size, offset],
-    ).fetchall()
-
-    return {
-        "items": _enrich_items(db, rows),
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-    }
+    filters = ItemFilters(
+        q=q,
+        location_id=location_id,
+        include_children=include_children,
+        item_type=item_type,
+        tag_id=tag_id,
+        low_stock_only=low_stock_only,
+        loaned_only=loaned_only,
+        without_photo=without_photo,
+    )
+    return item_service.list_items(db, filters, sort=sort, page=page, page_size=page_size)
 
 
 @router.get("/lookup/{barcode}")
@@ -188,11 +60,7 @@ async def lookup_barcode(
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     clean = barcode.strip()
-    local_rows = db.execute(
-        "SELECT * FROM items WHERE barcode = ? ORDER BY updated_at DESC",
-        (clean,),
-    ).fetchall()
-    local_items = _enrich_items(db, local_rows)
+    local_items = item_service.find_by_barcode(db, clean)
     if local_items:
         return {
             "found": True,
@@ -218,43 +86,7 @@ def get_item(
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Ítem no encontrado")
-    item = _enrich_items(db, [row])[0]
-
-    attachments = [
-        dict(r)
-        for r in db.execute(
-            "SELECT * FROM attachments WHERE item_id = ? ORDER BY created_at DESC, id DESC",
-            (item_id,),
-        ).fetchall()
-    ]
-    loans = [
-        dict(r)
-        for r in db.execute(
-            "SELECT * FROM loans WHERE item_id = ? ORDER BY loaned_at DESC, id DESC",
-            (item_id,),
-        ).fetchall()
-    ]
-    movements = [
-        dict(r)
-        for r in db.execute(
-            """
-            SELECT sm.*, u.display_name AS user_name
-            FROM stock_movements sm
-            LEFT JOIN users u ON u.id = sm.user_id
-            WHERE sm.item_id = ?
-            ORDER BY sm.created_at DESC, sm.id DESC
-            LIMIT 50
-            """,
-            (item_id,),
-        ).fetchall()
-    ]
-    item["attachments"] = attachments
-    item["loans"] = loans
-    item["stock_movements"] = movements
-    return item
+    return item_service.get_item_detail(db, item_id)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -263,57 +95,7 @@ def create_item(
     user: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    if body.location_id is not None:
-        loc = db.execute(
-            "SELECT id FROM locations WHERE id = ?", (body.location_id,)
-        ).fetchone()
-        if not loc:
-            raise HTTPException(status_code=404, detail="Ubicación no encontrada")
-
-    cur = db.execute(
-        """
-        INSERT INTO items (
-            item_type, name, brand, model, serial_number, barcode,
-            location_id, quantity, unit, min_quantity, condition,
-            purchase_date, purchase_price, warranty_until, notes, created_by
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            body.item_type,
-            body.name.strip(),
-            body.brand.strip() if body.brand else None,
-            body.model.strip() if body.model else None,
-            body.serial_number.strip() if body.serial_number else None,
-            body.barcode.strip() if body.barcode else None,
-            body.location_id,
-            body.quantity,
-            body.unit.strip() or "unid",
-            body.min_quantity,
-            body.condition,
-            body.purchase_date or None,
-            body.purchase_price,
-            body.warranty_until or None,
-            body.notes.strip() if body.notes else None,
-            user["id"],
-        ),
-    )
-    item_id = cur.lastrowid
-
-    for tid in set(body.tag_ids):
-        db.execute(
-            "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (?, ?)",
-            (item_id, tid),
-        )
-
-    if body.quantity > 0:
-        db.execute(
-            "INSERT INTO stock_movements (item_id, delta, reason, user_id) VALUES (?, ?, 'reposicion', ?)",
-            (item_id, body.quantity, user["id"]),
-        )
-
-    db.commit()
-    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    return _enrich_items(db, [row])[0]
+    return item_service.create_item(db, body, user["id"])
 
 
 @router.patch("/{item_id}")
@@ -323,66 +105,7 @@ def update_item(
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    existing = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    if not existing:
-        raise HTTPException(status_code=404, detail="Ítem no encontrado")
-
-    updates: list[str] = []
-    params: list[Any] = []
-
-    simple_fields = [
-        ("item_type", body.item_type),
-        ("name", body.name.strip() if body.name is not None else None),
-        ("brand", body.brand.strip() if body.brand is not None else None),
-        ("model", body.model.strip() if body.model is not None else None),
-        ("serial_number", body.serial_number.strip() if body.serial_number is not None else None),
-        ("barcode", body.barcode.strip() if body.barcode is not None else None),
-        ("quantity", body.quantity),
-        ("unit", body.unit.strip() if body.unit is not None else None),
-        ("condition", body.condition),
-        ("purchase_date", body.purchase_date),
-        ("purchase_price", body.purchase_price),
-        ("warranty_until", body.warranty_until),
-        ("notes", body.notes.strip() if body.notes is not None else None),
-    ]
-    for col, val in simple_fields:
-        if val is not None:
-            updates.append(f"{col} = ?")
-            params.append(val or None if isinstance(val, str) and col not in ("name", "unit", "item_type", "condition") else val)
-
-    if body.clear_location:
-        updates.append("location_id = NULL")
-    elif body.location_id is not None:
-        loc = db.execute(
-            "SELECT id FROM locations WHERE id = ?", (body.location_id,)
-        ).fetchone()
-        if not loc:
-            raise HTTPException(status_code=404, detail="Ubicación no encontrada")
-        updates.append("location_id = ?")
-        params.append(body.location_id)
-
-    if body.clear_min_quantity:
-        updates.append("min_quantity = NULL")
-    elif body.min_quantity is not None:
-        updates.append("min_quantity = ?")
-        params.append(body.min_quantity)
-
-    if updates:
-        updates.append("updated_at = CURRENT_TIMESTAMP")
-        params.append(item_id)
-        db.execute(f"UPDATE items SET {', '.join(updates)} WHERE id = ?", params)
-
-    if body.tag_ids is not None:
-        db.execute("DELETE FROM item_tags WHERE item_id = ?", (item_id,))
-        for tid in set(body.tag_ids):
-            db.execute(
-                "INSERT OR IGNORE INTO item_tags (item_id, tag_id) VALUES (?, ?)",
-                (item_id, tid),
-            )
-
-    db.commit()
-    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    return _enrich_items(db, [row])[0]
+    return item_service.update_item(db, item_id, body)
 
 
 @router.delete("/{item_id}")
@@ -415,24 +138,7 @@ def adjust_stock(
     user: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    row = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Ítem no encontrado")
-
-    new_qty = max(0.0, round(float(row["quantity"]) + body.delta, 4))
-    actual_delta = round(new_qty - float(row["quantity"]), 4)
-    db.execute(
-        "UPDATE items SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (new_qty, item_id),
-    )
-    if actual_delta != 0:
-        db.execute(
-            "INSERT INTO stock_movements (item_id, delta, reason, user_id) VALUES (?, ?, ?, ?)",
-            (item_id, actual_delta, body.reason, user["id"]),
-        )
-    db.commit()
-    updated = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    return _enrich_items(db, [updated])[0]
+    return item_service.adjust_stock(db, item_id, body.delta, body.reason, user["id"])
 
 
 @router.post("/bulk-update")
@@ -458,11 +164,7 @@ def bulk_update_items(
         return {"affected": cur.rowcount}
 
     if body.location_id is not None:
-        loc = db.execute(
-            "SELECT id FROM locations WHERE id = ?", (body.location_id,)
-        ).fetchone()
-        if not loc:
-            raise HTTPException(status_code=404, detail="Ubicación no encontrada")
+        ensure_location_exists(db, body.location_id)
 
     ph = ",".join("?" for _ in body.item_ids)
     updates: list[str] = []
@@ -503,7 +205,6 @@ def bulk_update_items(
 async def upload_item_photo(
     item_id: int,
     file: UploadFile = File(...),
-    analyze_vlm: bool = Form(default=False),
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
@@ -523,12 +224,7 @@ async def upload_item_photo(
     if old_photo and old_photo != new_filename:
         delete_photo(old_photo)
 
-    vlm_result = await analyze_photo_vlm(raw_bytes) if analyze_vlm else None
-    updated = db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
-    payload = _enrich_items(db, [updated])[0]
-    if vlm_result:
-        payload["vlm_suggestion"] = vlm_result
-    return payload
+    return item_service.get_item(db, item_id)
 
 
 @router.post("/{item_id}/attachments", status_code=status.HTTP_201_CREATED)

@@ -3,6 +3,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.auth import (
+    LoginBlockedError,
+    authenticate,
     clear_auth_cookie,
     create_access_token,
     decode_access_token,
@@ -81,22 +83,19 @@ def login(
     response: Response,
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    row = db.execute(
-        "SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE lower(username) = lower(?)",
-        (body.username.strip(),),
-    ).fetchone()
-    if not row or not verify_password(body.password, row["password_hash"]):
+    try:
+        user = authenticate(db, body.username, body.password, request)
+    except LoginBlockedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Demasiados intentos fallidos. Intenta de nuevo en unos minutos.",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuario o contraseña incorrectos",
         )
-    user = {
-        "id": row["id"],
-        "username": row["username"],
-        "display_name": row["display_name"],
-        "role": row["role"],
-        "created_at": row["created_at"],
-    }
     token = create_access_token(user["id"], user["username"], user["role"])
     set_auth_cookie(response, token, request)
     return {"user": user}
