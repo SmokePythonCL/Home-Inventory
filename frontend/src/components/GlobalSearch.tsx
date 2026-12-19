@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { Clock, FolderTree, Package, Search, X } from "lucide-react";
 import { Item, LocationNode } from "../types";
@@ -155,13 +156,14 @@ export function GlobalSearch() {
         className="flex items-center gap-2 h-9 px-2.5 md:px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm"
       >
         <Search className="w-4 h-4" />
-        <span className="hidden lg:inline">Buscar</span>
-        <kbd className="hidden lg:inline text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600">
+        <span className="hidden xl:inline">Buscar</span>
+        <kbd className="hidden xl:inline whitespace-nowrap text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-600">
           Ctrl K
         </kbd>
       </button>
 
-      {open && (
+      {/* Portal: the header's backdrop-filter would make position:fixed relative to it. */}
+      {open && createPortal(
         <div
           className="fixed inset-0 z-50 bg-black/40 flex justify-center md:pt-[10vh]"
           onMouseDown={(e) => e.target === e.currentTarget && close()}
@@ -170,13 +172,14 @@ export function GlobalSearch() {
             role="dialog"
             aria-modal="true"
             aria-label="Buscar en el inventario"
-            className="w-full h-full md:h-auto md:max-h-[70vh] md:max-w-xl bg-white dark:bg-[#1C2024] md:rounded-2xl shadow-xl flex flex-col overflow-hidden"
+            className="w-full h-full md:h-auto md:self-start md:max-h-[70vh] md:max-w-xl bg-white dark:bg-[#1C2024] md:rounded-2xl shadow-xl flex flex-col overflow-hidden"
           >
             <div className="flex items-center gap-2 px-4 h-14 border-b border-slate-200 dark:border-slate-800 shrink-0">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
               <input
                 ref={inputRef}
-                type="search"
+                type="text"
+                role="searchbox"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={onInputKey}
@@ -320,7 +323,8 @@ export function GlobalSearch() {
               })()}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

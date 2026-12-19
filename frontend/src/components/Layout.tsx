@@ -68,12 +68,12 @@ export function Layout({
         <div className="flex items-center gap-2">
         <GlobalSearch />
         {/* Desktop quick links */}
-        <nav className="hidden md:flex items-center gap-1">
+        <nav className="hidden md:flex items-center gap-0.5 lg:gap-1">
           <NavLink
             to="/"
             end
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -85,7 +85,7 @@ export function Layout({
           <NavLink
             to="/locations"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -97,7 +97,7 @@ export function Layout({
           <NavLink
             to="/shopping"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -114,7 +114,7 @@ export function Layout({
           <NavLink
             to="/loans"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -126,7 +126,7 @@ export function Layout({
           <NavLink
             to="/inbox"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium flex items-center gap-1.5 ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -143,7 +143,7 @@ export function Layout({
           <NavLink
             to="/import-export"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -155,7 +155,7 @@ export function Layout({
           <NavLink
             to="/settings"
             className={({ isActive }) =>
-              `px-3 py-1.5 rounded-lg text-sm font-medium ${
+              `whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-medium ${
                 isActive
                   ? "bg-[#D97706]/15 text-[#D97706]"
                   : "hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -166,7 +166,7 @@ export function Layout({
           </NavLink>
           <NavLink
             to="/add"
-            className="ml-2 px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-[#D97706] text-white hover:bg-[#B45309]"
+            className="ml-2 whitespace-nowrap px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-[#D97706] text-white hover:bg-[#B45309]"
           >
             + Agregar
           </NavLink>
