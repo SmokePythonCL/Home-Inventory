@@ -5,8 +5,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app.auth import get_current_user, require_admin
-from app.config import get_settings
 from app.database import get_db
+from app.services.ai import ai_enabled
 from app.services.backup import (
     create_backup_zip,
     get_backup_info,
@@ -56,7 +56,6 @@ def get_stats(
         ).fetchall()
     ]
 
-    settings = get_settings()
     return {
         "total_items": total_items,
         "assets_count": assets_count,
@@ -66,7 +65,7 @@ def get_stats(
         "active_loans_count": active_loans_count,
         "expiring_warranties": expiring_warranties,
         "backup": get_backup_info(),
-        "vlm_enabled": bool(settings.local_vlm_base_url),
+        "ai_enabled": ai_enabled(),
     }
 
 

@@ -128,5 +128,38 @@ export interface StatsResponse {
     updated_at: string | null;
     age_days: number | null;
   };
-  vlm_enabled: boolean;
+  ai_enabled: boolean;
+}
+
+export interface ItemSuggestion {
+  name: string | null;
+  brand: string | null;
+  model: string | null;
+  serial_number: string | null;
+  barcode: string | null;
+  item_type: ItemType | null;
+  unit: string | null;
+  quantity: number | null;
+  condition: ItemCondition | null;
+  purchase_date: string | null;
+  purchase_price: number | null;
+  warranty_until: string | null;
+  notes: string | null;
+  suggested_tags: string[];
+  confidence: number | null;
+}
+
+export interface AiCaptureResponse {
+  provider: string;
+  suggestion: ItemSuggestion;
+  tag_ids: number[];
+  barcode_matches: Item[];
+  similar_items: Array<{
+    id: number;
+    name: string;
+    brand: string | null;
+    model: string | null;
+    quantity: number;
+    unit: string;
+  }>;
 }

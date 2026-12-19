@@ -32,6 +32,12 @@ class Settings:
         self.local_vlm_base_url: str = os.environ.get("LOCAL_VLM_BASE_URL", "").strip()
         self.local_vlm_api_key: str = os.environ.get("LOCAL_VLM_API_KEY", "").strip()
         self.local_vlm_model: str = os.environ.get("LOCAL_VLM_MODEL", "").strip()
+        # auto: Gemini when GEMINI_API_KEY is set, local VLM as fallback. Or "gemini" / "local".
+        self.ai_provider: str = os.environ.get("AI_PROVIDER", "auto").strip().lower() or "auto"
+        self.gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "").strip()
+        self.gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
+        self.gemini_thinking_level: str = os.environ.get("GEMINI_THINKING_LEVEL", "low").strip()
+        self.ai_timeout_seconds: float = float(os.environ.get("AI_TIMEOUT_SECONDS", "45"))
         self.cookie_name: str = "hi_session"
         self.token_expire_days: int = 30
         self.max_attachment_bytes: int = 15 * 1024 * 1024
