@@ -159,7 +159,6 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
 <style>
   :root {{ color-scheme: light dark; font-family: system-ui, sans-serif; }}
   body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F7F8FA; color: #14171A; }}
-  @media (prefers-color-scheme: dark) {{ body {{ background: #14171A; color: #F7F8FA; }} .card {{ background: #1C2024; border-color: #2d3339; }} input {{ background: #14171A; color: inherit; }} }}
   .card {{ width: min(420px, 92vw); background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 24px; box-sizing: border-box; }}
   h1 {{ font-size: 18px; margin: 0 0 4px; }}
   p, li, label {{ font-size: 14px; line-height: 1.45; }}
@@ -171,6 +170,8 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
   .error {{ background: #fef2f2; color: #b91c1c; padding: 8px 12px; border-radius: 10px; font-size: 13px; }}
   code {{ word-break: break-all; font-size: 12px; }}
   .scope {{ display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }}
+  /* Last, so it overrides the light rules above. */
+  @media (prefers-color-scheme: dark) {{ body {{ background: #14171A; color: #F7F8FA; }} .card {{ background: #1C2024; border-color: #2d3339; }} .error {{ background: #450a0a; color: #fecaca; }} input {{ background: #14171A; color: inherit; }} }}
 </style></head>
 <body><main class="card">{body}</main></body></html>"""
     return HTMLResponse(html, status_code=status, headers=PAGE_HEADERS)
