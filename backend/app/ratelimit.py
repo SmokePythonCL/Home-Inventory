@@ -46,27 +46,33 @@ class LoginRateLimiter:
             self._failures.pop(key, None)
         return stamps
 
-    def retry_after(self, ip: str, username: str) -> Optional[int]:
+    @staticmethod
+    def _keys(ip: str, username: str, per_user: bool) -> list[str]:
+        # The per-user counter is skipped on the public OAuth page: otherwise anyone on the
+        # internet could keep an account locked by failing 5 times every 15 minutes.
+        return [f"ip:{ip}"] + ([f"user:{username.lower()}"] if per_user else [])
+
+    def retry_after(self, ip: str, username: str, per_user: bool = True) -> Optional[int]:
         """Seconds to wait if blocked, else None."""
         now = time.monotonic()
         with self._lock:
             waits = []
-            for key in (f"ip:{ip}", f"user:{username.lower()}"):
+            for key in self._keys(ip, username, per_user):
                 stamps = self._recent(key, now)
                 if len(stamps) >= self.max_failures:
                     waits.append(int(self.window - (now - stamps[0])) + 1)
             return max(waits) if waits else None
 
-    def record_failure(self, ip: str, username: str) -> None:
+    def record_failure(self, ip: str, username: str, per_user: bool = True) -> None:
         now = time.monotonic()
         with self._lock:
-            for key in (f"ip:{ip}", f"user:{username.lower()}"):
+            for key in self._keys(ip, username, per_user):
                 self._failures.setdefault(key, []).append(now)
 
     def record_success(self, ip: str, username: str) -> None:
         with self._lock:
-            self._failures.pop(f"user:{username.lower()}", None)
             self._failures.pop(f"ip:{ip}", None)
+            self._failures.pop(f"user:{username.lower()}", None)
 
     def reset(self) -> None:
         with self._lock:

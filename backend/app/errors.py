@@ -27,3 +27,7 @@ class ValidationError(DomainError):
 
 class UnavailableError(DomainError):
     status_code = 503
+
+
+class PayloadTooLargeError(DomainError):
+    status_code = 413

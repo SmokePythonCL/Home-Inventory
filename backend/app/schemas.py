@@ -1,5 +1,16 @@
+from datetime import date
 from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _iso_date_or_none(value: Optional[str]) -> Optional[str]:
+    """Model output is not trusted: anything that is not a real YYYY-MM-DD date becomes None."""
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(str(value).strip()[:10]).isoformat()
+    except ValueError:
+        return None
 
 
 # --- Auth & Users ---
@@ -162,6 +173,8 @@ class ItemSuggestion(BaseModel):
     suggested_tags: list[str] = Field(default_factory=list, description="1 a 3 categorías cortas, ej. 'eléctrica', 'jardín'")
     confidence: Optional[float] = Field(default=None, ge=0, le=1)
 
+    _dates = field_validator("purchase_date", "warranty_until", mode="before")(_iso_date_or_none)
+
 
 # --- Mail inbox ---
 class PurchaseLine(BaseModel):
@@ -185,7 +198,10 @@ class PurchaseExtraction(BaseModel):
     total: Optional[float] = Field(default=None, ge=0)
     items: list[PurchaseLine] = Field(default_factory=list)
 
+    _dates = field_validator("purchase_date", mode="before")(_iso_date_or_none)
 
+
+InboxStatus = Literal["pending", "imported", "ignored", "error"]
 InboxLineAction = Literal["create", "add", "discard"]
 
 

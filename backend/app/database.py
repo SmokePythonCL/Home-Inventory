@@ -162,40 +162,37 @@ def get_connection() -> sqlite3.Connection:
 
 def _migration_trigram_search(conn: sqlite3.Connection) -> None:
     """Substring/typo-tolerant index next to the word-prefix items_fts."""
-    try:
-        conn.execute(
-            """
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'items_search_tri'"
+    ).fetchone()
+    if not exists:
+        create = """
             CREATE VIRTUAL TABLE items_search_tri USING fts5(
                 name, brand, model, notes,
                 content='items', content_rowid='id',
-                tokenize='trigram remove_diacritics 1'
+                tokenize='{tokenizer}'
             )
-            """
-        )
-    except sqlite3.OperationalError:
-        # SQLite < 3.45 has trigram but not remove_diacritics for it.
-        logger.warning("SQLite %s sin trigram remove_diacritics; se usa trigram simple", sqlite3.sqlite_version)
-        conn.execute(
-            """
-            CREATE VIRTUAL TABLE items_search_tri USING fts5(
-                name, brand, model, notes,
-                content='items', content_rowid='id',
-                tokenize='trigram'
-            )
-            """
-        )
+        """
+        try:
+            conn.execute(create.format(tokenizer="trigram remove_diacritics 1"))
+        except sqlite3.OperationalError as exc:
+            if "tokenize" not in str(exc) and "tokenizer" not in str(exc):
+                raise
+            # SQLite < 3.45 has trigram but not remove_diacritics for it.
+            logger.warning("SQLite %s sin trigram remove_diacritics; se usa trigram simple", sqlite3.sqlite_version)
+            conn.execute(create.format(tokenizer="trigram"))
     cols = "name, brand, model, notes"
     new_vals = "coalesce(new.name, ''), coalesce(new.brand, ''), coalesce(new.model, ''), coalesce(new.notes, '')"
     old_vals = new_vals.replace("new.", "old.")
     conn.executescript(
         f"""
-        CREATE TRIGGER items_tri_ai AFTER INSERT ON items BEGIN
+        CREATE TRIGGER IF NOT EXISTS items_tri_ai AFTER INSERT ON items BEGIN
             INSERT INTO items_search_tri(rowid, {cols}) VALUES (new.id, {new_vals});
         END;
-        CREATE TRIGGER items_tri_ad AFTER DELETE ON items BEGIN
+        CREATE TRIGGER IF NOT EXISTS items_tri_ad AFTER DELETE ON items BEGIN
             INSERT INTO items_search_tri(items_search_tri, rowid, {cols}) VALUES ('delete', old.id, {old_vals});
         END;
-        CREATE TRIGGER items_tri_au AFTER UPDATE ON items BEGIN
+        CREATE TRIGGER IF NOT EXISTS items_tri_au AFTER UPDATE ON items BEGIN
             INSERT INTO items_search_tri(items_search_tri, rowid, {cols}) VALUES ('delete', old.id, {old_vals});
             INSERT INTO items_search_tri(rowid, {cols}) VALUES (new.id, {new_vals});
         END;
@@ -207,7 +204,7 @@ def _migration_trigram_search(conn: sqlite3.Connection) -> None:
 def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
-        CREATE TABLE mail_state (
+        CREATE TABLE IF NOT EXISTS mail_state (
             folder TEXT PRIMARY KEY,
             uidvalidity INTEGER,
             last_uid INTEGER NOT NULL DEFAULT 0,
@@ -215,7 +212,7 @@ def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
             last_error TEXT
         );
 
-        CREATE TABLE inbox_purchases (
+        CREATE TABLE IF NOT EXISTS inbox_purchases (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             message_id TEXT NOT NULL UNIQUE,
             subject TEXT,
@@ -233,9 +230,9 @@ def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX idx_inbox_purchases_status ON inbox_purchases(status);
+        CREATE INDEX IF NOT EXISTS idx_inbox_purchases_status ON inbox_purchases(status);
 
-        CREATE TABLE inbox_purchase_lines (
+        CREATE TABLE IF NOT EXISTS inbox_purchase_lines (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             purchase_id INTEGER NOT NULL REFERENCES inbox_purchases(id) ON DELETE CASCADE,
             position INTEGER NOT NULL DEFAULT 0,
@@ -251,9 +248,9 @@ def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
                 CHECK (status IN ('pending', 'created', 'added', 'discarded')),
             result_item_id INTEGER REFERENCES items(id) ON DELETE SET NULL
         );
-        CREATE INDEX idx_inbox_lines_purchase ON inbox_purchase_lines(purchase_id);
+        CREATE INDEX IF NOT EXISTS idx_inbox_lines_purchase ON inbox_purchase_lines(purchase_id);
 
-        CREATE TABLE inbox_purchase_files (
+        CREATE TABLE IF NOT EXISTS inbox_purchase_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             purchase_id INTEGER NOT NULL REFERENCES inbox_purchases(id) ON DELETE CASCADE,
             filename TEXT NOT NULL,
@@ -267,7 +264,7 @@ def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
 def _migration_oauth(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
-        CREATE TABLE oauth_clients (
+        CREATE TABLE IF NOT EXISTS oauth_clients (
             client_id TEXT PRIMARY KEY,
             client_name TEXT NOT NULL,
             redirect_uris TEXT NOT NULL,
@@ -276,7 +273,7 @@ def _migration_oauth(conn: sqlite3.Connection) -> None:
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE TABLE oauth_codes (
+        CREATE TABLE IF NOT EXISTS oauth_codes (
             code_hash TEXT PRIMARY KEY,
             client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -288,12 +285,14 @@ def _migration_oauth(conn: sqlite3.Connection) -> None:
             used_at TEXT
         );
 
-        CREATE TABLE oauth_tokens (
+        CREATE TABLE IF NOT EXISTS oauth_tokens (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash TEXT,
             access_token_hash TEXT NOT NULL UNIQUE,
             refresh_token_hash TEXT NOT NULL UNIQUE,
+            previous_refresh_hash TEXT,
             scope TEXT NOT NULL,
             resource TEXT NOT NULL DEFAULT '',
             expires_at TEXT NOT NULL,
@@ -302,12 +301,13 @@ def _migration_oauth(conn: sqlite3.Connection) -> None:
             revoked_at TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX idx_oauth_tokens_user ON oauth_tokens(user_id);
+        CREATE INDEX IF NOT EXISTS idx_oauth_tokens_user ON oauth_tokens(user_id);
         """
     )
 
 
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
+# executescript() commits as it goes, so every migration must be safe to run again after a crash.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_trigram_search,
     _migration_mail_inbox,

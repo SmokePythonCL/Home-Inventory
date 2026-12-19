@@ -6,6 +6,7 @@ page is plain server-rendered HTML with its own login, so it works on the
 public hostname without exposing the PWA.
 """
 
+import asyncio
 import base64
 import hmac
 import json
@@ -33,16 +34,11 @@ from app.ratelimit import client_ip, oauth_register_limiter, oauth_token_limiter
 
 router = APIRouter(tags=["oauth"])
 
-CORS_HEADERS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
-    "Cache-Control": "no-store",
-}
+CORS_HEADERS = oauth.CORS_HEADERS
 PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
 }
 AUTH_PARAMS = ("client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource")
@@ -231,7 +227,7 @@ def _login_form(params: dict[str, str], client_name: str, error: str = "") -> HT
 
 def _consent_form(params: dict[str, str], client: dict[str, Any], user: dict[str, Any]) -> HTMLResponse:
     scopes = oauth.normalize_scope(params.get("scope"))
-    redirect_host = urlparse(params["redirect_uri"]).netloc
+    redirect_host = urlparse(params["redirect_uri"]).hostname or ""
     scope_rows = "".join(
         f'<label class="scope"><input type="checkbox" name="granted_scope" value="{s}" checked'
         f'{" disabled" if s == oauth.SCOPE_READ else ""}> <span>{escape(SCOPE_LABELS[s])}</span></label>'
@@ -258,11 +254,12 @@ def authorize_page(request: Request, db: sqlite3.Connection = Depends(get_db)) -
     params = {k: request.query_params.get(k, "") for k in AUTH_PARAMS}
     if error := _validate_request(db, params, request):
         return _page("Solicitud inválida", f'<h1>Solicitud inválida</h1><p class="error">{escape(error)}</p>', 400)
+    # Shown instead of redirected: with open client registration, redirecting malformed
+    # requests would turn this endpoint into an open redirect to any registered URL.
     if request.query_params.get("response_type") != "code":
-        return _redirect_with(params["redirect_uri"], error="unsupported_response_type", state=params["state"])
+        return _page("Solicitud inválida", '<h1>Solicitud inválida</h1><p class="error">response_type debe ser "code".</p>', 400)
     if not params["code_challenge"] or params["code_challenge_method"] != "S256":
-        return _redirect_with(params["redirect_uri"], error="invalid_request",
-                              error_description="PKCE S256 is required", state=params["state"])
+        return _page("Solicitud inválida", '<h1>Solicitud inválida</h1><p class="error">La aplicación debe usar PKCE S256.</p>', 400)
 
     client = oauth.get_client(db, params["client_id"])
     user = _session_user(request, db)
@@ -281,7 +278,10 @@ async def authorize_submit(request: Request, db: sqlite3.Connection = Depends(ge
 
     if form.get("step") == "login":
         try:
-            user = authenticate(db, str(form.get("username", "")), str(form.get("password", "")), request)
+            # bcrypt off the event loop; no per-account lockout on this public page.
+            user = await asyncio.to_thread(
+                authenticate, db, str(form.get("username", "")), str(form.get("password", "")), request, False
+            )
         except LoginBlockedError:
             return _login_form(params, client["client_name"], "Demasiados intentos fallidos. Espera unos minutos.")
         if not user:
@@ -300,7 +300,7 @@ async def authorize_submit(request: Request, db: sqlite3.Connection = Depends(ge
     if form.get("decision") != "allow":
         return _redirect_with(params["redirect_uri"], error="access_denied", state=params["state"])
     if not params["code_challenge"] or params["code_challenge_method"] != "S256":
-        return _redirect_with(params["redirect_uri"], error="invalid_request", state=params["state"])
+        return _page("Solicitud inválida", '<h1>Solicitud inválida</h1><p class="error">La aplicación debe usar PKCE S256.</p>', 400)
 
     requested = set(oauth.normalize_scope(params.get("scope")))
     granted = {str(s) for s in form.getlist("granted_scope")} & requested
@@ -370,35 +370,52 @@ async def token(request: Request, db: sqlite3.Connection = Depends(get_db)) -> J
         code, redirect_uri, verifier = (params.get(k, "").strip() for k in ("code", "redirect_uri", "code_verifier"))
         if not (code and redirect_uri and verifier):
             return _oauth_error("invalid_request", "Missing code, redirect_uri or code_verifier")
+        code_hash = oauth.hash_token(code)
         row = db.execute(
-            "SELECT * FROM oauth_codes WHERE code_hash = ? AND client_id = ?",
-            (oauth.hash_token(code), client_id),
+            "SELECT * FROM oauth_codes WHERE code_hash = ? AND client_id = ?", (code_hash, client_id)
         ).fetchone()
-        if not row or row["used_at"] or row["expires_at"] <= now or row["redirect_uri"] != redirect_uri:
-            if row and row["used_at"]:
-                # A replayed code may be stolen: revoke what it produced (RFC 6749 §4.1.2).
-                db.execute(
-                    "UPDATE oauth_tokens SET revoked_at = ? WHERE client_id = ? AND user_id = ? AND created_at >= ? AND revoked_at IS NULL",
-                    (now, client_id, row["user_id"], row["used_at"][:19].replace("T", " ")),
-                )
-                db.commit()
+        if row and row["used_at"]:
+            # A replayed code may be stolen: revoke what it produced (RFC 6749 §4.1.2).
+            db.execute(
+                "UPDATE oauth_tokens SET revoked_at = ? WHERE code_hash = ? AND revoked_at IS NULL",
+                (now, code_hash),
+            )
+            db.commit()
+            return _oauth_error("invalid_grant", "Invalid or expired authorization code")
+        if not row or row["expires_at"] <= now or row["redirect_uri"] != redirect_uri:
             return _oauth_error("invalid_grant", "Invalid or expired authorization code")
         if not oauth.verify_pkce_s256(verifier, row["code_challenge"]):
             return _oauth_error("invalid_grant", "PKCE verification failed")
-        db.execute("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ?", (now, row["code_hash"]))
-        db.commit()
-        return _json(oauth.issue_tokens(db, client_id, row["user_id"], row["scope"], row["resource"]))
+        claimed = db.execute(
+            "UPDATE oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL", (now, code_hash)
+        )
+        if claimed.rowcount != 1:
+            return _oauth_error("invalid_grant", "Invalid or expired authorization code")
+        return _json(
+            oauth.issue_tokens(db, client_id, row["user_id"], row["scope"], row["resource"], code_hash=code_hash)
+        )
 
     if grant_type == "refresh_token":
         refresh = params.get("refresh_token", "").strip()
         if not refresh:
             return _oauth_error("invalid_request", "Missing refresh_token")
+        refresh_hash = oauth.hash_token(refresh)
+        reused = db.execute(
+            "SELECT id FROM oauth_tokens WHERE previous_refresh_hash = ? AND client_id = ? AND revoked_at IS NULL",
+            (refresh_hash, client_id),
+        ).fetchone()
+        if reused:
+            # An already-rotated refresh token came back: one of the two holders is not the
+            # client, so the whole grant is revoked (RFC 9700 §4.14.2).
+            db.execute("UPDATE oauth_tokens SET revoked_at = ? WHERE id = ?", (now, reused["id"]))
+            db.commit()
+            return _oauth_error("invalid_grant", "Refresh token reuse detected; grant revoked")
         row = db.execute(
             """
             SELECT * FROM oauth_tokens
             WHERE refresh_token_hash = ? AND client_id = ? AND revoked_at IS NULL AND refresh_expires_at > ?
             """,
-            (oauth.hash_token(refresh), client_id, now),
+            (refresh_hash, client_id, now),
         ).fetchone()
         if not row:
             return _oauth_error("invalid_grant", "Invalid or expired refresh_token")

@@ -135,7 +135,6 @@ def test_full_flow_tools_refresh_and_revoke(client: TestClient):
     assert refreshed.status_code == 200
     new = refreshed.json()
     assert _rpc(client, access, "ping").status_code == 401
-    assert client.post("/api/oauth/token", data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": tokens["refresh_token"]}).status_code == 400
     assert _rpc(client, new["access_token"], "ping").status_code == 200
 
     # Revocation
@@ -175,12 +174,17 @@ def test_authorize_rejects_unknown_redirect_and_requires_pkce(client: TestClient
     params = _auth_params(client_id, challenge)
     bad_redirect = client.get("/oauth/authorize", params={**params, "redirect_uri": "https://evil.example/cb"}, follow_redirects=False)
     assert bad_redirect.status_code == 400  # shown, never redirected
+    # Malformed requests are shown, never redirected (open registration would make that an open redirect)
     no_pkce = client.get("/oauth/authorize", params={**params, "code_challenge": ""}, follow_redirects=False)
-    assert no_pkce.status_code == 303 and "error=invalid_request" in no_pkce.headers["location"]
+    assert no_pkce.status_code == 400 and "location" not in no_pkce.headers
+    bad_type = client.get("/oauth/authorize", params={**params, "response_type": "token"}, follow_redirects=False)
+    assert bad_type.status_code == 400 and "location" not in bad_type.headers
     wrong_resource = client.get("/oauth/authorize", params={**params, "resource": "https://other.example/api/mcp"})
     assert wrong_resource.status_code == 400
 
     assert client.post("/api/oauth/register", json={"redirect_uris": ["http://evil.example/cb"]}).status_code == 400
+    userinfo = client.post("/api/oauth/register", json={"redirect_uris": ["https://claude.ai@evil.example/cb"]})
+    assert userinfo.status_code == 400
 
 
 def test_consent_requires_valid_csrf(client: TestClient):
@@ -198,4 +202,60 @@ def test_connections_list_and_revoke(client: TestClient):
     conns = client.get("/api/oauth/connections").json()
     assert len(conns) == 1 and conns[0]["client_name"] == "Claude"
     assert client.delete(f"/api/oauth/connections/{conns[0]['id']}").status_code == 200
+    assert _rpc(client, tokens["access_token"], "ping").status_code == 401
+
+
+def test_reused_refresh_token_revokes_the_grant(client: TestClient):
+    client_id, tokens = _connect(client)
+    refresh = lambda rt: client.post("/api/oauth/token", data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": rt})
+    rotated = refresh(tokens["refresh_token"]).json()
+    reuse = refresh(tokens["refresh_token"])
+    assert reuse.status_code == 400 and "reuse" in reuse.json()["error_description"]
+    # The legitimate holder loses access too: the grant is gone
+    assert _rpc(client, rotated["access_token"], "ping").status_code == 401
+    assert refresh(rotated["refresh_token"]).status_code == 400
+
+
+def test_public_login_failures_do_not_lock_the_pwa_account(client: TestClient):
+    setup_admin(client)
+    client.post("/api/auth/logout")
+    client_id = _register(client)
+    _, challenge = _pkce()
+    form = {k: v for k, v in _auth_params(client_id, challenge).items() if k != "response_type"}
+    # cloudflared runs on the same host: requests arrive from loopback with CF-Connecting-IP
+    tunnel = TestClient(client.app, client=("127.0.0.1", 50000))
+    for i in range(6):
+        tunnel.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "bad"},
+                    headers={"cf-connecting-ip": f"203.0.113.{i}"})
+    # Different public IPs failing on the consent page must not block the owner in the PWA
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "secret123"}).status_code == 200
+
+
+def test_public_login_is_throttled_per_ip(client: TestClient):
+    setup_admin(client)
+    client.post("/api/auth/logout")
+    client_id = _register(client)
+    _, challenge = _pkce()
+    form = {k: v for k, v in _auth_params(client_id, challenge).items() if k != "response_type"}
+    for _ in range(5):
+        client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "bad"})
+    blocked = client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "secret123"})
+    assert "Demasiados intentos" in blocked.text
+
+
+def test_batches_are_capped(client: TestClient):
+    _, tokens = _connect(client)
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(21)]
+    res = client.post("/api/mcp", json=batch, headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    assert res.status_code == 429
+    ok = client.post("/api/mcp", json=batch[:3], headers={"Authorization": f"Bearer {tokens['access_token']}"})
+    assert ok.status_code == 200 and len(ok.json()) == 3
+
+
+def test_restoring_a_backup_drops_oauth_grants(client: TestClient):
+    _, tokens = _connect(client)
+    client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
+    backup = client.get("/api/backup/download").content
+    res = client.post("/api/backup/restore", files={"file": ("b.zip", backup, "application/zip")})
+    assert res.status_code == 200, res.text
     assert _rpc(client, tokens["access_token"], "ping").status_code == 401

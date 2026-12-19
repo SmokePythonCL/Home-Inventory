@@ -176,6 +176,14 @@ def restore_backup_zip(zip_bytes: bytes) -> dict[str, int]:
         from app.database import init_db
 
         init_db()
+        # A backup may hold OAuth grants revoked since it was taken: every assistant re-authorizes.
+        conn = sqlite3.connect(str(settings.db_path))
+        try:
+            conn.execute("DELETE FROM oauth_tokens")
+            conn.execute("DELETE FROM oauth_codes")
+            conn.commit()
+        finally:
+            conn.close()
 
         restored_photos = _replace_dir_contents(extract_dir / "photos", settings.photos_dir)
         restored_attachments = _replace_dir_contents(

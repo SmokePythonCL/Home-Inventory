@@ -291,6 +291,8 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
       ]);
       setPurchases(list);
       setStatus(st);
+    } catch (err) {
+      setMessage(err instanceof ApiError ? err.message : "No se pudo cargar la bandeja");
     } finally {
       setLoading(false);
     }

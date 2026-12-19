@@ -52,8 +52,8 @@ async def _call_tool(db: sqlite3.Connection, principal: dict[str, Any], params: 
             result = await result
     except PydanticValidationError as exc:
         return _tool_result(f"Argumentos inválidos: {exc.errors(include_url=False)}", is_error=True)
-    except (DomainError, ValueError) as exc:
-        return _tool_result(getattr(exc, "detail", None) or str(exc), is_error=True)
+    except DomainError as exc:
+        return _tool_result(exc.detail, is_error=True)
     if isinstance(result, list):
         result = {"results": result}
     return _tool_result(result)
