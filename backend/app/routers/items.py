@@ -12,7 +12,7 @@ from app.schemas import (
 )
 from app.services import items as item_service
 from app.services.barcode import is_valid_ean_upc, lookup_barcode_external
-from app.services.items import ItemFilters, enrich_items
+from app.services.items import ItemFilters
 from app.services.locations import ensure_location_exists
 from app.services.media import (
     delete_attachment_file,

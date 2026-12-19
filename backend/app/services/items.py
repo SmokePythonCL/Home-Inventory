@@ -1,10 +1,11 @@
-import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Optional
 
 from app.errors import NotFoundError
 from app.schemas import ItemCreate, ItemUpdate
+from app.services.item_rows import enrich_items, items_by_ids
+from app.services.search import matching_item_ids
 from app.services.locations import (
     ensure_location_exists,
     get_descendant_ids,
@@ -17,66 +18,8 @@ SORT_SQL = {
     "name_asc": "i.name COLLATE NOCASE ASC, i.id ASC",
     "quantity_asc": "i.quantity ASC, i.name COLLATE NOCASE ASC",
 }
-
-
-def build_fts_query(raw_q: str) -> str:
-    tokens = [t for t in re.split(r"\s+", raw_q.strip()) if t]
-    safe_tokens = []
-    for tok in tokens:
-        cleaned = re.sub(r'["\'()*^:]', "", tok)
-        if cleaned:
-            safe_tokens.append(f'"{cleaned}"*')
-    return " ".join(safe_tokens)
-
-
-def enrich_items(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
-    if not rows:
-        return []
-    _, _, path_cache = get_location_helpers(db)
-    item_ids = [r["id"] for r in rows]
-    placeholders = ",".join("?" for _ in item_ids)
-
-    tag_rows = db.execute(
-        f"""
-        SELECT it.item_id, t.id, t.name, t.color
-        FROM item_tags it
-        JOIN tags t ON t.id = it.tag_id
-        WHERE it.item_id IN ({placeholders})
-        ORDER BY t.name COLLATE NOCASE ASC
-        """,
-        item_ids,
-    ).fetchall()
-    tags_by_item: dict[int, list[dict[str, Any]]] = {}
-    for tr in tag_rows:
-        tags_by_item.setdefault(tr["item_id"], []).append(
-            {"id": tr["id"], "name": tr["name"], "color": tr["color"]}
-        )
-
-    loan_rows = db.execute(
-        f"""
-        SELECT item_id, borrower_name, due_date
-        FROM loans
-        WHERE item_id IN ({placeholders}) AND returned_at IS NULL
-        """,
-        item_ids,
-    ).fetchall()
-    active_loan_by_item = {
-        lr["item_id"]: {"borrower_name": lr["borrower_name"], "due_date": lr["due_date"]}
-        for lr in loan_rows
-    }
-
-    result = []
-    for r in rows:
-        d = dict(r)
-        lid = d.get("location_id")
-        d["location_path"] = path_cache.get(lid) if lid else None
-        d["tags"] = tags_by_item.get(d["id"], [])
-        active_loan = active_loan_by_item.get(d["id"])
-        d["is_loaned"] = active_loan is not None
-        d["active_loan"] = active_loan
-        d["is_low_stock"] = d["min_quantity"] is not None and d["quantity"] <= d["min_quantity"]
-        result.append(d)
-    return result
+# Upper bound of search matches considered before the other filters (location, tag...) apply.
+MAX_SEARCH_IDS = 2000
 
 
 def get_item_row(db: sqlite3.Connection, item_id: int) -> sqlite3.Row:
@@ -109,16 +52,13 @@ def list_items(
     page: int = 1,
     page_size: int = 30,
 ) -> dict[str, Any]:
-    # Imported lazily: search depends on this module for enrich_items.
-    from app.services.search import matching_item_ids
-
     where: list[str] = []
     params: list[Any] = []
     joins: list[str] = []
     ranked_ids: Optional[list[int]] = None
 
     if filters.q and filters.q.strip():
-        ranked_ids = matching_item_ids(db, filters.q)
+        ranked_ids = matching_item_ids(db, filters.q, limit=MAX_SEARCH_IDS)
         if not ranked_ids:
             return {"items": [], "total": 0, "page": page, "page_size": page_size}
         where.append(f"i.id IN ({','.join('?' for _ in ranked_ids)})")
@@ -163,12 +103,9 @@ def list_items(
     offset = (page - 1) * page_size
     if ranked_ids is not None and sort == "relevance":
         # Keep the relevance order produced by the search ranking.
-        rows = db.execute(
-            f"SELECT DISTINCT i.* FROM items i {join_sql} {where_sql}", params
-        ).fetchall()
-        position = {iid: idx for idx, iid in enumerate(ranked_ids)}
-        rows = sorted(rows, key=lambda r: position.get(r["id"], len(position)))
-        rows = rows[offset : offset + page_size]
+        kept = {r[0] for r in db.execute(f"SELECT DISTINCT i.id FROM items i {join_sql} {where_sql}", params)}
+        page_ids = [iid for iid in ranked_ids if iid in kept][offset : offset + page_size]
+        rows = items_by_ids(db, page_ids)
     else:
         order_sql = SORT_SQL.get(sort, SORT_SQL["updated_desc"])
         rows = db.execute(

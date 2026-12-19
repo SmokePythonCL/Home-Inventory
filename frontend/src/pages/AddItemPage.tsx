@@ -123,10 +123,16 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
       });
       const sug = res.suggestion;
       const filled: string[] = [];
-      // Only empty fields are filled: what the user typed wins.
-      const fill = (label: string, current: string, value: unknown, set: (v: string) => void) => {
+      // Only empty fields are filled: what the user typed wins, including what they typed
+      // while the request was running (the functional setter reads the latest value).
+      const fill = (
+        label: string,
+        current: string,
+        value: unknown,
+        set: (update: (prev: string) => string) => void
+      ) => {
         if (!current.trim() && value !== null && value !== undefined && String(value).trim()) {
-          set(String(value));
+          set((prev) => (prev.trim() ? prev : String(value)));
           filled.push(label);
         }
       };

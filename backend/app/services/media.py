@@ -1,12 +1,13 @@
 import io
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import HTTPException, status
 from PIL import Image, ImageOps
 
 from app.config import get_settings
+from app.errors import PayloadTooLargeError, ValidationError
 
 MAX_DIMENSION = 1200
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif"}
@@ -24,20 +25,14 @@ def to_webp_bytes(raw_bytes: bytes, max_dim: int = MAX_DIMENSION) -> bytes:
             img.save(out, format="WEBP", quality=82, method=4)
             return out.getvalue()
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Imagen inválida o formato no soportado: {exc}",
-        ) from exc
+        raise ValidationError(f"Imagen inválida o formato no soportado: {exc}") from exc
 
 
 def save_photo_webp(raw_bytes: bytes, prefix: str = "item") -> str:
     settings = get_settings()
     settings.ensure_dirs()
     if len(raw_bytes) > settings.max_attachment_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="La imagen supera el límite de 15 MB",
-        )
+        raise PayloadTooLargeError("La imagen supera el límite de 15 MB")
     webp_bytes = to_webp_bytes(raw_bytes)
     filename = f"{prefix}_{uuid.uuid4().hex[:12]}.webp"
     dest = settings.photos_dir / filename
@@ -60,14 +55,10 @@ def save_attachment(
     settings = get_settings()
     settings.ensure_dirs()
     if len(raw_bytes) > settings.max_attachment_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="El archivo supera el límite de 15 MB",
-        )
+        raise PayloadTooLargeError("El archivo supera el límite de 15 MB")
 
     ext = Path(original_filename or "").suffix.lower()
-    is_pdf = content_type in ALLOWED_PDF_TYPES or ext == ".pdf" or raw_bytes[:4] == b"%PDF"
-    if is_pdf:
+    if is_pdf(raw_bytes, content_type, original_filename):
         filename = f"doc_{uuid.uuid4().hex[:12]}.pdf"
         dest = settings.attachments_dir / filename
         dest.write_bytes(raw_bytes)
@@ -80,10 +71,7 @@ def save_attachment(
         dest.write_bytes(webp_bytes)
         return filename, "image/webp"
 
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="Solo se permiten imágenes (JPG/PNG/WebP) o documentos PDF",
-    )
+    raise ValidationError("Solo se permiten imágenes (JPG/PNG/WebP) o documentos PDF")
 
 
 def delete_attachment_file(filename: Optional[str]) -> None:
@@ -93,3 +81,30 @@ def delete_attachment_file(filename: Optional[str]) -> None:
     target = (settings.attachments_dir / Path(filename).name).resolve()
     if target.parent == settings.attachments_dir.resolve() and target.exists():
         target.unlink()
+
+
+def is_pdf(raw_bytes: bytes, content_type: str = "", filename: str = "") -> bool:
+    return (
+        content_type in ALLOWED_PDF_TYPES
+        or Path(filename or "").suffix.lower() == ".pdf"
+        or raw_bytes[:5] == b"%PDF-"
+    )
+
+
+def copy_attachment(file_path: str) -> str:
+    """Copies a stored attachment under a new name, without re-encoding it."""
+    settings = get_settings()
+    source = (settings.attachments_dir / Path(file_path).name).resolve()
+    if source.parent != settings.attachments_dir.resolve() or not source.is_file():
+        raise ValidationError("Adjunto no encontrado")
+    dest_name = f"{source.stem.split('_')[0]}_{uuid.uuid4().hex[:12]}{source.suffix}"
+    shutil.copyfile(source, settings.attachments_dir / dest_name)
+    return dest_name
+
+
+def read_attachment(file_path: str) -> Optional[bytes]:
+    settings = get_settings()
+    source = (settings.attachments_dir / Path(file_path).name).resolve()
+    if source.parent != settings.attachments_dir.resolve() or not source.is_file():
+        return None
+    return source.read_bytes()

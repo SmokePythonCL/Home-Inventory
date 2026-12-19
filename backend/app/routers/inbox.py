@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.schemas import InboxImportRequest
+from app.schemas import InboxImportRequest, InboxStatus
 from app.services import inbox as inbox_service
 from app.services.mail_ingest import mail_status, sync_mailbox
 
@@ -14,11 +14,11 @@ router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 
 @router.get("")
 def list_inbox(
-    status: Optional[str] = "pending",
+    status: Optional[InboxStatus] = "pending",
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return inbox_service.list_purchases(db, status or None)
+    return inbox_service.list_purchases(db, status)
 
 
 @router.get("/status")

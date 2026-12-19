@@ -73,3 +73,21 @@ def test_backups_require_admin(client: TestClient):
     create_member_and_login(client)
     assert client.get("/api/backup/download").status_code == 403
     assert client.post("/api/backup/run").status_code == 403
+
+
+def test_migrations_can_run_again_after_a_crash(client: TestClient):
+    from app.database import MIGRATIONS, get_connection, init_db
+
+    conn = get_connection()
+    try:
+        # Simulate a crash after the DDL ran but before user_version was saved
+        conn.execute("PRAGMA user_version = 0")
+        conn.commit()
+    finally:
+        conn.close()
+    init_db()
+    conn = get_connection()
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+    finally:
+        conn.close()

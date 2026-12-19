@@ -18,6 +18,13 @@ from fastapi import Request
 
 from app.config import get_settings
 
+CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id",
+    "Cache-Control": "no-store",
+}
+
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_TTL = timedelta(days=30)
 CODE_TTL = timedelta(minutes=2)
@@ -71,7 +78,8 @@ def is_valid_redirect_uri(uri: str) -> bool:
         parsed = urlparse(uri)
     except ValueError:
         return False
-    if parsed.fragment:
+    if parsed.fragment or parsed.username or parsed.password:
+        # userinfo would let "https://claude.ai@evil.example/cb" pass for claude.ai at consent.
         return False
     if parsed.scheme == "https":
         return bool(parsed.hostname)
@@ -108,8 +116,9 @@ def issue_tokens(
     scope: str,
     resource: str,
     token_row_id: Optional[int] = None,
+    code_hash: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Creates a token pair, or rotates the pair of token_row_id."""
+    """Creates a token pair (from code_hash), or rotates the pair of token_row_id."""
     access, refresh = new_token(), new_token()
     now = utcnow()
     values = (
@@ -122,16 +131,17 @@ def issue_tokens(
         db.execute(
             """
             INSERT INTO oauth_tokens
-                (client_id, user_id, scope, resource, access_token_hash, refresh_token_hash, expires_at, refresh_expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (client_id, user_id, scope, resource, code_hash, access_token_hash, refresh_token_hash, expires_at, refresh_expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (client_id, user_id, scope, resource, *values),
+            (client_id, user_id, scope, resource, code_hash, *values),
         )
     else:
         db.execute(
             """
             UPDATE oauth_tokens
-            SET access_token_hash = ?, refresh_token_hash = ?, expires_at = ?, refresh_expires_at = ?
+            SET previous_refresh_hash = refresh_token_hash,
+                access_token_hash = ?, refresh_token_hash = ?, expires_at = ?, refresh_expires_at = ?
             WHERE id = ?
             """,
             (*values, token_row_id),

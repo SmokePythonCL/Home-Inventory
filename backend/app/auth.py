@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+import secrets
 import sqlite3
 import bcrypt
 import jwt
@@ -115,15 +116,33 @@ class LoginBlockedError(Exception):
         self.retry_after = retry_after
 
 
+_DUMMY_HASH: Optional[str] = None
+
+
+def _dummy_hash() -> str:
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_hex(16))
+    return _DUMMY_HASH
+
+
 def authenticate(
-    db: sqlite3.Connection, username: str, password: str, request: Request
+    db: sqlite3.Connection,
+    username: str,
+    password: str,
+    request: Request,
+    per_user_lockout: bool = True,
 ) -> Optional[dict[str, Any]]:
-    """Checks credentials with brute-force protection. None on bad credentials."""
+    """Checks credentials with brute-force protection. None on bad credentials.
+
+    per_user_lockout=False for logins reachable from the internet: only the client IP is
+    throttled there, so a stranger cannot lock the account out of the PWA.
+    """
     from app.ratelimit import client_ip, login_limiter
 
     ip = client_ip(request)
     clean_username = username.strip()
-    wait = login_limiter.retry_after(ip, clean_username)
+    wait = login_limiter.retry_after(ip, clean_username, per_user=per_user_lockout)
     if wait:
         raise LoginBlockedError(wait)
 
@@ -131,8 +150,10 @@ def authenticate(
         "SELECT id, username, display_name, password_hash, role, created_at FROM users WHERE lower(username) = lower(?)",
         (clean_username,),
     ).fetchone()
-    if not row or not verify_password(password, row["password_hash"]):
-        login_limiter.record_failure(ip, clean_username)
+    # bcrypt runs for unknown users too, so response time does not reveal which usernames exist.
+    valid = verify_password(password, row["password_hash"] if row else _dummy_hash())
+    if not row or not valid:
+        login_limiter.record_failure(ip, clean_username, per_user=per_user_lockout)
         return None
     login_limiter.record_success(ip, clean_username)
     user = dict(row)

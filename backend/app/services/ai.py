@@ -91,10 +91,12 @@ class GeminiProvider:
         if resp.status_code != 200:
             raise ProviderError(f"Gemini respondió {resp.status_code}: {resp.text[:300]}")
 
-        data = resp.json()
         try:
+            data = resp.json()
             candidate = data["candidates"][0]
             reply = "".join(p.get("text", "") for p in candidate["content"]["parts"])
+        except ValueError as exc:
+            raise ProviderError("Gemini devolvió una respuesta que no es JSON") from exc
         except (KeyError, IndexError, TypeError) as exc:
             reason = data.get("promptFeedback", {}).get("blockReason") or "sin contenido"
             raise ProviderError(f"Gemini no devolvió respuesta ({reason})") from exc

@@ -117,8 +117,6 @@ def location_detail(db: sqlite3.Connection, loc_id: int) -> dict[str, Any]:
     return loc
 
 
-
-
 def location_by_code(db: sqlite3.Connection, short_code: str) -> dict[str, Any]:
     row = db.execute(
         "SELECT id FROM locations WHERE lower(short_code) = lower(?)",

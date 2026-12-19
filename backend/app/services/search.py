@@ -11,7 +11,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import Any
 
-from app.services.items import build_fts_query, enrich_items
+from app.services.item_rows import enrich_items, items_by_ids
 from app.services.locations import get_location_helpers
 
 MIN_RESULTS_BEFORE_FALLBACK = 5
@@ -26,6 +26,17 @@ def normalize(text: str) -> str:
 
 def _tokens(q: str) -> list[str]:
     return [t for t in re.split(r"[^\w\-./]+", normalize(q)) if t]
+
+
+def build_fts_query(raw_q: str) -> str:
+    """FTS5 prefix query from the same tokens the other passes use."""
+    tokens = _tokens(raw_q)
+    safe_tokens = []
+    for tok in tokens:
+        cleaned = re.sub(r'["\'()*^:]', "", tok)
+        if cleaned:
+            safe_tokens.append(f'"{cleaned}"*')
+    return " ".join(safe_tokens)
 
 
 def _quote(token: str) -> str:
@@ -125,13 +136,7 @@ def search_locations(db: sqlite3.Connection, q: str, limit: int) -> list[dict[st
 
 
 def search_all(db: sqlite3.Connection, q: str, limit: int = 8) -> dict[str, Any]:
-    ids = matching_item_ids(db, q, limit)
-    rows = []
-    if ids:
-        ph = ",".join("?" for _ in ids)
-        by_id = {r["id"]: r for r in db.execute(f"SELECT * FROM items WHERE id IN ({ph})", ids)}
-        rows = [by_id[i] for i in ids if i in by_id]
     return {
-        "items": enrich_items(db, rows),
+        "items": enrich_items(db, items_by_ids(db, matching_item_ids(db, q, limit))),
         "locations": search_locations(db, q, limit),
     }

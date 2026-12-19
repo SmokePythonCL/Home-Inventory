@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import get_settings
-from app.errors import UnavailableError
+from app.errors import DomainError, UnavailableError
 from app.schemas import PurchaseExtraction, PurchaseLine
 from app.services import ai, mail_ingest
 from tests.helpers import setup_admin
@@ -29,7 +29,8 @@ class FakeImap:
     uidvalidity = 7
     folder_exists = True
 
-    def __init__(self, host: str, port: int) -> None:
+    def __init__(self, host: str, port: int, timeout: float | None = None) -> None:
+        assert timeout, "IMAP must be opened with a timeout"
         self.selected = None
 
     def login(self, user, password):
@@ -176,7 +177,7 @@ def test_ai_failure_is_kept_as_error_and_can_be_retried(client: TestClient, mail
 def test_missing_folder_reports_error(client: TestClient, mail_env):
     setup_admin(client)
     FakeImap.folder_exists = False
-    with pytest.raises(Exception):
+    with pytest.raises(DomainError):
         _sync()
     assert "Compras" in client.get("/api/inbox/status").json()["last_error"]
 
@@ -184,3 +185,49 @@ def test_missing_folder_reports_error(client: TestClient, mail_env):
 def test_html_to_text_skips_styles_and_keeps_cells():
     text = mail_ingest.html_to_text("<style>p{}</style><table><tr><td>Sierra</td><td>$10.000</td></tr></table>")
     assert text == "| Sierra | $10.000"
+
+
+def test_import_is_idempotent_and_retry_is_guarded(client: TestClient, mail_env):
+    setup_admin(client)
+    pilas = client.post("/api/items", json={"name": "Pilas AA", "brand": "Duracell", "quantity": 2}).json()
+    _sync()
+    purchase = client.get("/api/inbox").json()[0]
+    taladro_line, pilas_line = purchase["lines"]
+
+    # The same line twice in one request (an LLM over MCP can send this) counts once
+    res = client.post(f"/api/inbox/{purchase['id']}/import", json={"lines": [
+        {"line_id": pilas_line["id"], "action": "add"},
+        {"line_id": pilas_line["id"], "action": "add"},
+    ]})
+    assert res.status_code == 200, res.text
+    assert client.get(f"/api/items/{pilas['id']}").json()["quantity"] == 6
+
+    # With a line already imported, re-analysis (which replaces lines) is refused
+    assert client.post(f"/api/inbox/{purchase['id']}/retry").status_code == 400
+    client.post(f"/api/inbox/{purchase['id']}/ignore")
+    assert client.post(f"/api/inbox/{purchase['id']}/retry").status_code == 400
+
+
+def test_failed_import_rolls_back_and_removes_copied_receipts(client: TestClient, mail_env):
+    setup_admin(client)
+    _sync()
+    purchase = client.get("/api/inbox").json()[0]
+    taladro_line, pilas_line = purchase["lines"]
+    attachments_dir = get_settings().attachments_dir
+    before = set(attachments_dir.iterdir())
+
+    # The second line points at an item that does not exist: the whole import must roll back
+    res = client.post(f"/api/inbox/{purchase['id']}/import", json={"lines": [
+        {"line_id": taladro_line["id"], "action": "create"},
+        {"line_id": pilas_line["id"], "action": "add", "item_id": 9999},
+    ]})
+    assert res.status_code == 404
+    assert set(attachments_dir.iterdir()) == before
+    assert client.get("/api/items").json()["total"] == 0
+    assert all(line["status"] == "pending" for line in client.get(f"/api/inbox/{purchase['id']}").json()["lines"])
+
+
+def test_model_dates_are_validated():
+    extraction = PurchaseExtraction(is_purchase=True, purchase_date="14/12/2026")
+    assert extraction.purchase_date is None
+    assert PurchaseExtraction(is_purchase=True, purchase_date="2026-12-14T10:00").purchase_date == "2026-12-14"

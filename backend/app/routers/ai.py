@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 from typing import Any, Optional
 
@@ -10,7 +11,7 @@ from app.schemas import ItemSuggestion
 from app.services import ai
 from app.services.barcode import lookup_barcode_external
 from app.services.items import find_by_barcode
-from app.services.media import ALLOWED_PDF_TYPES, to_webp_bytes
+from app.services.media import is_pdf, to_webp_bytes
 from app.services.search import matching_item_ids, normalize
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
@@ -45,10 +46,12 @@ async def _read_capture_files(files: list[UploadFile]) -> list[ai.Blob]:
             continue
         if len(raw) > max_bytes:
             raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Un archivo supera el límite de 15 MB")
-        if (f.content_type or "") in ALLOWED_PDF_TYPES or raw[:5] == b"%PDF-":
+        if is_pdf(raw, f.content_type or "", f.filename or ""):
             blobs.append(ai.Blob("application/pdf", raw))
         else:
-            blobs.append(ai.Blob("image/webp", to_webp_bytes(raw, max_dim=CAPTURE_MAX_DIM)))
+            # Pillow off the event loop: large photos take seconds on the phone's CPU.
+            webp = await asyncio.to_thread(to_webp_bytes, raw, CAPTURE_MAX_DIM)
+            blobs.append(ai.Blob("image/webp", webp))
     return blobs
 
 
