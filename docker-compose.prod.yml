@@ -13,6 +13,11 @@ services:
       - LOCAL_VLM_BASE_URL=${LOCAL_VLM_BASE_URL:-}
       - LOCAL_VLM_API_KEY=${LOCAL_VLM_API_KEY:-}
       - LOCAL_VLM_MODEL=${LOCAL_VLM_MODEL:-}
+      - AI_PROVIDER=${AI_PROVIDER:-auto}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - GEMINI_THINKING_LEVEL=${GEMINI_THINKING_LEVEL:-low}
+      - AI_TIMEOUT_SECONDS=${AI_TIMEOUT_SECONDS:-45}
     volumes:
       - ./data:/data
     healthcheck:

@@ -6,12 +6,22 @@ import {
   CheckCircle2,
   Nfc,
   Package,
+  Paperclip,
   Plus,
   QrCode,
+  Sparkles,
   Wrench,
   Zap,
 } from "lucide-react";
-import { Item, ItemCondition, ItemType, LocationNode, Tag } from "../types";
+import {
+  AiCaptureResponse,
+  Item,
+  ItemCondition,
+  ItemType,
+  LocationNode,
+  StatsResponse,
+  Tag,
+} from "../types";
 import { apiFetch, ApiError } from "../utils/api";
 import {
   extractLocationShortCode,
@@ -54,6 +64,16 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   const [selectedTags, setSelectedTags] = useState<number[]>([]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [purchaseDate, setPurchaseDate] = useState("");
+  const [purchasePrice, setPurchasePrice] = useState("");
+
+  // AI capture: main photo + up to 3 extra files (label, serial plate, receipt).
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [extraFiles, setExtraFiles] = useState<File[]>([]);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiFilled, setAiFilled] = useState<string[]>([]);
+  const [aiSimilar, setAiSimilar] = useState<AiCaptureResponse["similar_items"]>([]);
+  const [burstAutoAi, setBurstAutoAi] = useState(false);
 
   const [burstMode, setBurstMode] = useState(false);
   const [burstCount, setBurstCount] = useState(0);
@@ -69,13 +89,95 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   useEffect(() => {
     apiFetch<LocationNode[]>("/api/locations").then(setLocations).catch(() => {});
     apiFetch<Tag[]>("/api/tags").then(setTags).catch(() => {});
+    apiFetch<StatsResponse>("/api/stats")
+      .then((st) => setAiEnabled(st.ai_enabled))
+      .catch(() => {});
   }, []);
+
+  const resetAi = () => {
+    setExtraFiles([]);
+    setAiFilled([]);
+    setAiSimilar([]);
+  };
 
   const handlePhotoChange = (file: File | null) => {
     setPhotoFile(file);
     if (photoPreview) URL.revokeObjectURL(photoPreview);
     setPhotoPreview(file ? URL.createObjectURL(file) : null);
+    if (file && burstMode && burstAutoAi) {
+      void runAiCapture([file]);
+    }
   };
+
+  const runAiCapture = async (files: File[]) => {
+    if (files.length === 0) return;
+    setAiLoading(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f));
+      if (name.trim()) fd.append("hint", name.trim());
+      const res = await apiFetch<AiCaptureResponse>("/api/ai/capture", {
+        method: "POST",
+        body: fd,
+      });
+      const sug = res.suggestion;
+      const filled: string[] = [];
+      // Only empty fields are filled: what the user typed wins.
+      const fill = (label: string, current: string, value: unknown, set: (v: string) => void) => {
+        if (!current.trim() && value !== null && value !== undefined && String(value).trim()) {
+          set(String(value));
+          filled.push(label);
+        }
+      };
+      fill("nombre", name, sug.name, setName);
+      fill("marca", brand, sug.brand, setBrand);
+      fill("modelo", model, sug.model, setModel);
+      fill("n° de serie", serialNumber, sug.serial_number, setSerialNumber);
+      fill("código", barcode, sug.barcode, setBarcode);
+      fill("notas", notes, sug.notes, setNotes);
+      fill("garantía", warrantyUntil, sug.warranty_until, setWarrantyUntil);
+      fill("fecha de compra", purchaseDate, sug.purchase_date, setPurchaseDate);
+      fill("precio", purchasePrice, sug.purchase_price, setPurchasePrice);
+      if (sug.item_type && sug.item_type !== itemType) {
+        setItemType(sug.item_type);
+        filled.push("tipo");
+      }
+      if (sug.unit && unit === "unid" && sug.unit !== "unid") {
+        setUnit(sug.unit);
+        filled.push("unidad");
+      }
+      if (sug.quantity && quantity === "1" && sug.quantity !== 1) {
+        setQuantity(String(sug.quantity));
+        filled.push("cantidad");
+      }
+      if (sug.condition && sug.condition !== condition) {
+        setCondition(sug.condition);
+        filled.push("estado");
+      }
+      if (res.tag_ids.length > 0) {
+        setSelectedTags((prev) => Array.from(new Set([...prev, ...res.tag_ids])));
+        filled.push("etiquetas");
+      }
+      setAiFilled(filled);
+      setAiSimilar(res.similar_items);
+      if (res.barcode_matches.length > 0) {
+        setBarcodeMatch(res.barcode_matches[0]);
+      }
+      setStatusMsg(
+        filled.length > 0
+          ? `IA (${res.provider}) rellenó: ${filled.join(", ")}. Revisa antes de guardar.`
+          : "La IA no encontró datos nuevos en la foto."
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "No se pudo analizar la foto");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const aiRing = (label: string) =>
+    aiFilled.includes(label) ? " ring-2 ring-[#7C3AED]/50" : "";
 
   const handleBarcodeLookup = async (code: string) => {
     setBarcode(code);
@@ -165,6 +267,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
           min_quantity: minQuantity !== "" ? Number(minQuantity) : null,
           condition,
           warranty_until: warrantyUntil || null,
+          purchase_date: purchaseDate || null,
+          purchase_price: purchasePrice !== "" ? Number(purchasePrice) : null,
           notes: notes || null,
           tag_ids: selectedTags,
         }),
@@ -190,6 +294,9 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         setBarcode("");
         setQuantity("1");
         setNotes("");
+        setPurchaseDate("");
+        setPurchasePrice("");
+        resetAi();
         handlePhotoChange(null);
         setStatusMsg(`Guardado "${created.name}". Listo para el siguiente.`);
       } else {
@@ -232,6 +339,25 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
               +1 al stock
             </button>
           )}
+        </div>
+      )}
+
+      {aiSimilar.length > 0 && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs space-y-1.5">
+          <div className="font-semibold text-amber-800 dark:text-amber-300">
+            ¿Ya lo tienes? Ítems parecidos en el inventario:
+          </div>
+          {aiSimilar.map((it) => (
+            <button
+              key={it.id}
+              type="button"
+              onClick={() => navigate(`/items/${it.id}`)}
+              className="block text-left text-amber-900 dark:text-amber-200 underline"
+            >
+              {it.name}
+              {it.brand ? ` · ${it.brand}` : ""} ({it.quantity} {it.unit})
+            </button>
+          ))}
         </div>
       )}
 
@@ -347,6 +473,52 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                 onChange={(e) => handlePhotoChange(e.target.files?.[0] || null)}
               />
             </label>
+            {aiEnabled && (
+              <div className="mt-2 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => photoFile && runAiCapture([photoFile, ...extraFiles])}
+                    disabled={!photoFile || aiLoading}
+                    className="flex-1 px-3 py-2 rounded-xl bg-[#7C3AED] text-white text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {aiLoading ? "Analizando..." : "Rellenar con IA"}
+                  </button>
+                  <label
+                    className="cursor-pointer px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
+                    title="Agregar foto de la etiqueta, placa o boleta"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                    {extraFiles.length > 0 ? `+${extraFiles.length}` : "Etiqueta/boleta"}
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const picked = Array.from(e.target.files || []);
+                        setExtraFiles((prev) => [...prev, ...picked].slice(0, 3));
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+                {burstMode && (
+                  <label className="flex items-center gap-2 text-xs text-slate-500">
+                    <input
+                      type="checkbox"
+                      checked={burstAutoAi}
+                      onChange={(e) => setBurstAutoAi(e.target.checked)}
+                    />
+                    Rellenar con IA al tomar cada foto
+                  </label>
+                )}
+                {!photoFile && (
+                  <p className="text-[11px] text-slate-500">Toma una foto para usar la IA.</p>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -393,7 +565,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="ej. Taladro percutor, Pilas AA, Llave allen..."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+            className={`w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm${aiRing("nombre")}`}
           />
         </div>
 
@@ -406,7 +578,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
               type="text"
               value={brand}
               onChange={(e) => setBrand(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+              className={`w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm${aiRing("marca")}`}
             />
           </div>
           <div>
@@ -417,7 +589,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
               type="text"
               value={model}
               onChange={(e) => setModel(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+              className={`w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm${aiRing("modelo")}`}
             />
           </div>
         </div>
@@ -511,6 +683,34 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                   value={warrantyUntil}
                   onChange={(e) => setWarrantyUntil(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Fecha de compra
+                </label>
+                <input
+                  type="date"
+                  value={purchaseDate}
+                  onChange={(e) => setPurchaseDate(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm${aiRing("fecha de compra")}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Precio (CLP)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  inputMode="numeric"
+                  value={purchasePrice}
+                  onChange={(e) => setPurchasePrice(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm${aiRing("precio")}`}
                 />
               </div>
             </div>

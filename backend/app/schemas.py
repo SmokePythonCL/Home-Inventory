@@ -138,3 +138,26 @@ class LoanCreate(BaseModel):
 class LoanReturnRequest(BaseModel):
     returned_at: Optional[str] = None
     notes: Optional[str] = None
+
+
+# --- AI capture ---
+class ItemSuggestion(BaseModel):
+    """What the vision model read from photos of one product. Every field is optional."""
+
+    name: Optional[str] = Field(default=None, description="Nombre corto y genérico en español, ej. 'Taladro percutor'")
+    brand: Optional[str] = None
+    model: Optional[str] = Field(default=None, description="Modelo o referencia del fabricante")
+    serial_number: Optional[str] = Field(default=None, description="Solo si se lee en una placa o etiqueta")
+    barcode: Optional[str] = Field(default=None, description="EAN/UPC si se ve el código y sus dígitos")
+    item_type: Optional[ItemType] = Field(
+        default=None, description="asset = herramienta o equipo duradero; consumable = se gasta (pilas, tornillos, aceite)"
+    )
+    unit: Optional[str] = Field(default=None, description="unid, caja, paquete, kg, g, L, ml, m, rollo")
+    quantity: Optional[float] = Field(default=None, ge=0, description="Cantidad visible o del envase")
+    condition: Optional[ItemCondition] = None
+    purchase_date: Optional[str] = Field(default=None, description="YYYY-MM-DD, solo si aparece en una boleta")
+    purchase_price: Optional[float] = Field(default=None, ge=0, description="Precio total en CLP, solo si aparece en una boleta")
+    warranty_until: Optional[str] = Field(default=None, description="YYYY-MM-DD, solo si se indica")
+    notes: Optional[str] = Field(default=None, description="Especificaciones útiles: potencia, voltaje, medidas, capacidad")
+    suggested_tags: list[str] = Field(default_factory=list, description="1 a 3 categorías cortas, ej. 'eléctrica', 'jardín'")
+    confidence: Optional[float] = Field(default=None, ge=0, le=1)
