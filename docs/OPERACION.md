@@ -8,7 +8,7 @@ Esta guía describe la arquitectura, el despliegue directo desde el computador h
 
 `Home-Inventory` corre en un **único contenedor Docker ARM64** en el puerto `8081` (`network_mode: host`):
 
-- **Backend**: FastAPI + Uvicorn (Python 3.12), SQLite en modo `WAL` con búsqueda full-text **FTS5** (`unicode61 remove_diacritics 2` para buscar sin tildes).
+- **Backend**: FastAPI + Uvicorn (Python 3.12), SQLite en modo `WAL` con dos índices **FTS5**: palabras con prefijo (`unicode61 remove_diacritics 2`) y `trigram` para subcadenas y errores de tipeo. Las migraciones de esquema se aplican solas al iniciar (`PRAGMA user_version`).
 - **Frontend**: PWA React + Vite + Tailwind v4 servida como archivos estáticos desde el mismo contenedor, con *code-splitting* para carga rápida en móvil.
 - **Consumo de memoria**: ~80–120 MB de RAM (no incluye OpenCV ni RapidOCR).
 - **Datos persistentes** (montados en `./data:/data` en el teléfono):
@@ -68,6 +68,10 @@ Opciones disponibles:
 
 ## 4. Guía de Uso Diario de la PWA
 
+### Buscador global
+- Lupa en la barra superior, `Ctrl/Cmd + K` o `/` desde cualquier pantalla. Busca ítems (nombre, marca, modelo, código, serie, notas) y ubicaciones (nombre o código corto).
+- Tolera tildes, texto a mitad de palabra («aladro» → taladro) y errores de tipeo («taldro»). **«Ver todos en Inventario»** abre la lista completa con filtros.
+
 ### Ubicaciones jerárquicas, NFC y QR
 - En **Ubicaciones**, organiza tu hogar en árbol ilimitado (`Habitación → Mueble / Estante → Caja / Cajón`).
 - Cada ubicación genera automáticamente un código corto (`/l/{short_code}`) y un **código QR imprimible**.
@@ -77,6 +81,7 @@ Opciones disponibles:
 ### Agregar ítems y Modo Ráfaga
 - En **+ Agregar**, elige entre **Herramienta / Activo** (prestable, con serie y garantía) o **Consumible** (con unidad, stock actual y `stock mínimo`).
 - **Modo Ráfaga**: activa el botón **«Modo Ráfaga»** para fijar una ubicación y registrar múltiples objetos seguidos (foto + nombre + cantidad) sin volver a seleccionar la caja.
+- **Rellenar con IA**: toma la foto principal y, si quieres, agrega fotos de la etiqueta, placa de serie o la boleta (imagen o PDF) con **«Etiqueta/boleta»**. **«Rellenar con IA»** completa solo los campos vacíos (los marca en morado) y avisa si ya tienes algo parecido. En Modo Ráfaga puedes activar el autollenado en cada foto. Requiere `GEMINI_API_KEY` o un VLM local (ver sección 6).
 - **Escáner de códigos de barras**: consulta primero tu inventario local (si existe, permite sumar `+1` en un toque) y luego Open Food Facts / Open Products Facts.
 
 ### Compras, Préstamos y Excel/CSV
@@ -90,5 +95,39 @@ Opciones disponibles:
 
 - El backend genera automáticamente el archivo único `/data/backups/inventory-backup-latest.zip` cada 7 días (reemplazando al anterior de forma atómica con `sqlite3.Connection.backup`).
 - Desde **Ajustes**:
-  - Cualquier usuario puede generar un respaldo manual (**«Respaldar ahora»**) o descargarlo (**«Descargar»**).
+  - Solo los **Admin** ven la sección de respaldos: generar (**«Respaldar ahora»**), descargar (**«Descargar»**) y restaurar. El `.zip` contiene la base completa, incluidos los hashes de contraseñas.
   - Un usuario **Admin** puede restaurar un respaldo completo mediante **«Restaurar .zip»** (`POST /api/backup/restore`), el cual valida la integridad de `inventory.db` antes de reemplazar los datos actuales.
+
+---
+
+## 6. IA para fichas y correos (Gemini o VLM local)
+
+| Variable | Uso |
+| --- | --- |
+| `GEMINI_API_KEY` | Clave de [Google AI Studio](https://aistudio.google.com/apikey). |
+| `GEMINI_MODEL` | Modelo, por defecto `gemini-3.8-flash`. |
+| `GEMINI_THINKING_LEVEL` | `low` por defecto (más rápido); vacío para el valor del modelo. |
+| `AI_PROVIDER` | `auto` (Gemini y, si falla, el VLM local), `gemini` o `local`. |
+| `LOCAL_VLM_BASE_URL` / `_MODEL` / `_API_KEY` | VLM OpenAI-compatible en la LAN. Lee imágenes, no PDF. |
+
+La clave viaja en el header `x-goog-api-key`, nunca en la URL. En el plan gratuito de Gemini, Google puede usar el contenido enviado (fotos, correos) para mejorar sus modelos; con facturación activa no.
+
+## 7. Compras desde el correo (Gmail por IMAP)
+
+1. En la cuenta de Google: activa la verificación en dos pasos y crea una **contraseña de aplicación** (Cuenta → Seguridad → Contraseñas de aplicaciones).
+2. En Gmail crea la etiqueta `Compras` y un filtro que la aplique a los correos de compra (por ejemplo `from:(mercadolibre.cl OR falabella.com OR sodimac.cl OR easy.cl OR paris.cl)` o asuntos con «pedido», «compra», «boleta»).
+3. En el `.env` del teléfono:
+   ```env
+   MAIL_IMAP_USER=tu-correo@gmail.com
+   MAIL_IMAP_PASSWORD=<contraseña de aplicación de 16 letras>
+   MAIL_IMAP_FOLDER=Compras
+   MAIL_POLL_MINUTES=15
+   ```
+4. Redespliega. La app revisa la etiqueta cada 15 minutos (la primera vez, solo los últimos `MAIL_INITIAL_DAYS` = 30 días), en modo solo lectura: no marca correos como leídos ni los mueve.
+
+Cada correo pasa por la IA: los que no son compras quedan en **Ignoradas**, y las compras en **Compras por correo** (menú «Más» o «Correo» en escritorio) con una línea por producto. Por línea eliges **crear ítem** (con ubicación y cantidad), **sumar stock** al ítem existente sugerido o **descartar**; la boleta PDF adjunta se copia a cada ítem como adjunto `receipt`. Si la IA falla, el correo queda en **Con error** y se puede volver a analizar.
+
+## 8. Servidor MCP para asistentes
+
+Claude, Gemini y otros clientes MCP pueden consultar y editar el inventario mediante OAuth 2.1. Configuración, túnel con rutas restringidas y herramientas: [MCP_SETUP.md](MCP_SETUP.md).
+

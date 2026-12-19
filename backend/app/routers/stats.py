@@ -22,6 +22,10 @@ def get_stats(
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
+    return compute_stats(db)
+
+
+def compute_stats(db: sqlite3.Connection) -> dict[str, Any]:
     total_items = db.execute("SELECT COUNT(*) FROM items").fetchone()[0]
     assets_count = db.execute(
         "SELECT COUNT(*) FROM items WHERE item_type = 'asset'"

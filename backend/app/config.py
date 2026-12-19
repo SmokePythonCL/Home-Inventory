@@ -47,6 +47,8 @@ class Settings:
         self.mail_poll_minutes: int = int(os.environ.get("MAIL_POLL_MINUTES", "15"))
         self.mail_initial_days: int = int(os.environ.get("MAIL_INITIAL_DAYS", "30"))
         self.mail_max_per_sync: int = int(os.environ.get("MAIL_MAX_PER_SYNC", "20"))
+        # Public origin of the MCP/OAuth endpoints, e.g. https://inventario.example.com
+        self.public_url: str = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
         self.cookie_name: str = "hi_session"
         self.token_expire_days: int = 30
         self.max_attachment_bytes: int = 15 * 1024 * 1024

@@ -264,10 +264,54 @@ def _migration_mail_inbox(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_oauth(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE oauth_clients (
+            client_id TEXT PRIMARY KEY,
+            client_name TEXT NOT NULL,
+            redirect_uris TEXT NOT NULL,
+            client_secret_hash TEXT,
+            token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE oauth_codes (
+            code_hash TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            redirect_uri TEXT NOT NULL,
+            code_challenge TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            resource TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL,
+            used_at TEXT
+        );
+
+        CREATE TABLE oauth_tokens (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            access_token_hash TEXT NOT NULL UNIQUE,
+            refresh_token_hash TEXT NOT NULL UNIQUE,
+            scope TEXT NOT NULL,
+            resource TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL,
+            refresh_expires_at TEXT NOT NULL,
+            last_used_at TEXT,
+            revoked_at TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX idx_oauth_tokens_user ON oauth_tokens(user_id);
+        """
+    )
+
+
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_trigram_search,
     _migration_mail_inbox,
+    _migration_oauth,
 ]
 
 
