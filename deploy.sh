@@ -119,9 +119,21 @@ scp -P "$DEPLOY_SSH_PORT" docker-compose.prod.yml "${SSH_TARGET}:${DEPLOY_DIR}/d
 
 ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "cd $DEPLOY_DIR && \
   IMAGE_NAME='$IMAGE_NAME' docker compose -f docker-compose.prod.yml up -d --force-recreate && \
-  docker image prune -f >/dev/null && \
-  sleep 2 && \
-  docker exec home-inventory python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:${APP_PORT}/api/health', timeout=5).read().decode())\""
+  docker image prune -f >/dev/null"
+
+# The container takes a few seconds to start uvicorn (migrations run on boot): retry for up to ~45 s.
+echo "==> Esperando a que la app responda en /api/health..."
+HEALTH_CMD="docker exec home-inventory python3 -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:${APP_PORT}/api/health', timeout=5).read().decode())\""
+for attempt in $(seq 1 15); do
+  if ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$HEALTH_CMD" 2>/dev/null; then
+    break
+  fi
+  if [[ "$attempt" -eq 15 ]]; then
+    echo "Error: la app no respondió en /api/health. Revisa: ssh $SSH_TARGET docker logs home-inventory" >&2
+    exit 1
+  fi
+  sleep 3
+done
 
 echo ""
 echo "==> Despliegue completado con éxito en $SSH_TARGET (puerto $APP_PORT)."
