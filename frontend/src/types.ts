@@ -165,6 +165,21 @@ export interface AiCaptureResponse {
   }>;
 }
 
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AiRefineResponse extends AiCaptureResponse {
+  reply: string;
+}
+
+export interface InboxRefineResponse {
+  provider: string;
+  reply: string;
+  purchase: InboxPurchase;
+}
+
 export type InboxStatus = "pending" | "imported" | "ignored" | "error";
 
 export interface InboxLine {

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.schemas import InboxImportRequest, InboxStatus
+from app.schemas import InboxImportRequest, InboxStatus, RefineRequest
 from app.services import inbox as inbox_service
 from app.services.mail_ingest import mail_status, sync_mailbox
 
@@ -69,6 +69,16 @@ async def retry_purchase(
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     return await inbox_service.retry_purchase(db, purchase_id)
+
+
+@router.post("/{purchase_id}/refine")
+async def refine_purchase(
+    purchase_id: int,
+    body: RefineRequest,
+    _: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    return await inbox_service.refine_purchase(db, purchase_id, body)
 
 
 @router.delete("/{purchase_id}")

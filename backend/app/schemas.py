@@ -201,6 +201,27 @@ class PurchaseExtraction(BaseModel):
     _dates = field_validator("purchase_date", mode="before")(_iso_date_or_none)
 
 
+# --- Conversational refinement of an AI reading ---
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=2000)
+
+
+class RefineRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+class ItemRefinement(BaseModel):
+    reply: str = Field(description="Una o dos frases en español: qué cambiaste o la respuesta a la pregunta")
+    suggestion: ItemSuggestion
+
+
+class PurchaseRefinement(BaseModel):
+    reply: str = Field(description="Una o dos frases en español: qué cambiaste o la respuesta a la pregunta")
+    extraction: PurchaseExtraction
+
+
 InboxStatus = Literal["pending", "imported", "ignored", "error"]
 InboxLineAction = Literal["create", "add", "discard"]
 
