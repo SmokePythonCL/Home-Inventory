@@ -1,7 +1,25 @@
+import logging
 import os
 import secrets
 from pathlib import Path
 from functools import lru_cache
+from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
+
+
+def _public_origin(value: str) -> str:
+    """Keeps only scheme://host[:port]; '' (derive it from each request) if it is not an absolute URL."""
+    value = value.strip()
+    if not value:
+        return ""
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        logger.warning(
+            "PUBLIC_URL=%r no es una URL completa (https://dominio); se usará el host de cada petición", value
+        )
+        return ""
+    return f"{parts.scheme}://{parts.netloc}"
 
 
 def _resolve_secret_key(data_dir: Path) -> str:
@@ -48,7 +66,7 @@ class Settings:
         self.mail_initial_days: int = int(os.environ.get("MAIL_INITIAL_DAYS", "30"))
         self.mail_max_per_sync: int = int(os.environ.get("MAIL_MAX_PER_SYNC", "20"))
         # Public origin of the MCP/OAuth endpoints, e.g. https://inventario.example.com
-        self.public_url: str = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+        self.public_url: str = _public_origin(os.environ.get("PUBLIC_URL", ""))
         self.cookie_name: str = "hi_session"
         self.token_expire_days: int = 30
         self.max_attachment_bytes: int = 15 * 1024 * 1024

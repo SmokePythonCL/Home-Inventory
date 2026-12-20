@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.ratelimit import mcp_request_limiter, oauth_register_limiter, oauth_token_limiter
 from tests.helpers import setup_admin
 
@@ -259,3 +260,20 @@ def test_restoring_a_backup_drops_oauth_grants(client: TestClient):
     res = client.post("/api/backup/restore", files={"file": ("b.zip", backup, "application/zip")})
     assert res.status_code == 200, res.text
     assert _rpc(client, tokens["access_token"], "ping").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("value", "origin"),
+    [
+        ("https://inv.example.com", "https://inv.example.com"),
+        ("https://inv.example.com/api/mcp/", "https://inv.example.com"),
+        ("/api/mcp", "http://testserver"),  # not a URL: falls back to the request host
+        ("inv.example.com", "http://testserver"),
+    ],
+)
+def test_metadata_is_absolute_whatever_public_url_says(client: TestClient, monkeypatch, value, origin):
+    monkeypatch.setenv("PUBLIC_URL", value)
+    get_settings.cache_clear()
+    meta = client.get("/.well-known/oauth-authorization-server").json()
+    assert meta["issuer"] == origin
+    assert meta["authorization_endpoint"] == f"{origin}/oauth/authorize"
