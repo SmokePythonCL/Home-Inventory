@@ -2,13 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { FileText, Inbox, Mail, RefreshCw } from "lucide-react";
 import {
+  ChatTurn,
   InboxLine,
+  InboxRefineResponse,
   InboxPurchase,
   InboxStatus,
   LocationNode,
   MailStatus,
 } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
+import { AiRefineChat } from "../components/AiRefineChat";
 
 interface InboxPageProps {
   onStatsChange?: () => void;
@@ -51,18 +54,23 @@ function defaultDraft(line: InboxLine): LineDraft {
   };
 }
 
+function draftsFor(lines: InboxLine[]): Record<number, LineDraft> {
+  return Object.fromEntries(lines.map((l) => [l.id, defaultDraft(l)]));
+}
+
 function PurchaseCard({
   purchase,
   locations,
   onChanged,
+  onUpdated,
 }: {
   purchase: InboxPurchase;
   locations: LocationNode[];
   onChanged: () => void;
+  /** Replaces this purchase in place, so the card (and its chat) stays mounted. */
+  onUpdated: (purchase: InboxPurchase) => void;
 }) {
-  const [drafts, setDrafts] = useState<Record<number, LineDraft>>(() =>
-    Object.fromEntries(purchase.lines.map((l) => [l.id, defaultDraft(l)]))
-  );
+  const [drafts, setDrafts] = useState<Record<number, LineDraft>>(() => draftsFor(purchase.lines));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,7 +98,7 @@ function PurchaseCard({
         method: "POST",
         body: JSON.stringify({
           lines: pendingLines.map((l) => {
-            const d = drafts[l.id];
+            const d = drafts[l.id] ?? defaultDraft(l);
             return {
               line_id: l.id,
               action: d.action,
@@ -101,6 +109,20 @@ function PurchaseCard({
         }),
       })
     );
+
+  // Refining replaces every line, so it is offered only while nothing was imported.
+  const canRefine =
+    purchase.status !== "imported" && purchase.lines.every((l) => l.status === "pending");
+
+  const refine = async (message: string, history: ChatTurn[]): Promise<string> => {
+    const res = await apiFetch<InboxRefineResponse>(`/api/inbox/${purchase.id}/refine`, {
+      method: "POST",
+      body: JSON.stringify({ message, history }),
+    });
+    setDrafts(draftsFor(res.purchase.lines));
+    onUpdated(res.purchase);
+    return res.reply;
+  };
 
   const received = purchase.purchase_date || purchase.received_at?.slice(0, 10);
 
@@ -237,6 +259,14 @@ function PurchaseCard({
 
       {error && <div className="text-xs text-red-600">{error}</div>}
 
+      {canRefine && (
+        <AiRefineChat
+          onSend={refine}
+          disabled={busy}
+          placeholder="Ej.: las pilas no venían"
+        />
+      )}
+
       <div className="flex flex-wrap gap-2 justify-end">
         {purchase.status === "pending" && pendingLines.length > 0 && (
           <button
@@ -330,6 +360,11 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
 
   const changed = () => {
     load();
+    onStatsChange?.();
+  };
+
+  const updated = (purchase: InboxPurchase) => {
+    setPurchases((list) => list.map((p) => (p.id === purchase.id ? purchase : p)));
     onStatsChange?.();
   };
 
@@ -428,10 +463,11 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
         <div className="space-y-3">
           {purchases.map((p) => (
             <PurchaseCard
-              key={`${p.id}-${p.status}-${p.lines.length}`}
+              key={p.id}
               purchase={p}
               locations={locations}
               onChanged={changed}
+              onUpdated={updated}
             />
           ))}
         </div>

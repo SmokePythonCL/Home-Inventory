@@ -81,7 +81,7 @@ Opciones disponibles:
 ### Agregar ítems y Modo Ráfaga
 - En **+ Agregar**, elige entre **Herramienta / Activo** (prestable, con serie y garantía) o **Consumible** (con unidad, stock actual y `stock mínimo`).
 - **Modo Ráfaga**: activa el botón **«Modo Ráfaga»** para fijar una ubicación y registrar múltiples objetos seguidos (foto + nombre + cantidad) sin volver a seleccionar la caja.
-- **Rellenar con IA**: toma la foto principal y, si quieres, agrega fotos de la etiqueta, placa de serie o la boleta (imagen o PDF) con **«Etiqueta/boleta»**. **«Rellenar con IA»** completa solo los campos vacíos (los marca en morado) y avisa si ya tienes algo parecido. En Modo Ráfaga puedes activar el autollenado en cada foto. Requiere `GEMINI_API_KEY` o un VLM local (ver sección 6).
+- **Rellenar con IA**: toma la foto principal y, si quieres, agrega fotos de la etiqueta, placa de serie o la boleta (imagen o PDF) con **«Etiqueta/boleta»**. **«Rellenar con IA»** completa solo los campos vacíos (los marca en morado) y avisa si ya tienes algo parecido. Después aparece **«Ajustar con IA»**: un chat para corregir la lectura («la marca es Makita», «son 2 unidades», «¿qué voltaje dice la placa?»). Cada mensaje reenvía las fotos y el formulario tal como está, y solo se cambian los campos que el modelo modifica. En Modo Ráfaga puedes activar el autollenado en cada foto. Requiere `GEMINI_API_KEY` o un VLM local (ver sección 6).
 - **Escáner de códigos de barras**: consulta primero tu inventario local (si existe, permite sumar `+1` en un toque) y luego Open Food Facts / Open Products Facts.
 
 ### Compras, Préstamos y Excel/CSV
@@ -125,7 +125,7 @@ La clave viaja en el header `x-goog-api-key`, nunca en la URL. En el plan gratui
    ```
 4. Redespliega. La app revisa la etiqueta cada 15 minutos (la primera vez, solo los últimos `MAIL_INITIAL_DAYS` = 30 días), en modo solo lectura: no marca correos como leídos ni los mueve.
 
-Cada correo pasa por la IA: los que no son compras quedan en **Ignoradas**, y las compras en **Compras por correo** (menú «Más» o «Correo» en escritorio) con una línea por producto. Por línea eliges **crear ítem** (con ubicación y cantidad), **sumar stock** al ítem existente sugerido o **descartar**; la boleta PDF adjunta se copia a cada ítem como adjunto `receipt`. Si la IA falla, el correo queda en **Con error** y se puede volver a analizar.
+Cada correo pasa por la IA: los que no son compras quedan en **Ignoradas**, y las compras en **Compras por correo** (menú «Más» o «Correo» en escritorio) con una línea por producto. Por línea eliges **crear ítem** (con ubicación y cantidad), **sumar stock** al ítem existente sugerido o **descartar**; la boleta PDF adjunta se copia a cada ítem como adjunto `receipt`. Si la IA falla, el correo queda en **Con error** y se puede volver a analizar. Mientras no hayas importado ninguna línea, **«Ajustar con IA»** permite corregir la lectura conversando («las pilas no venían», «el precio es por caja»): el modelo relee el correo y reemplaza las líneas. Si la llamada falla, las líneas actuales no se tocan.
 
 ## 8. Servidor MCP para asistentes
 

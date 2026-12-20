@@ -13,9 +13,13 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { AiRefineChat } from "../components/AiRefineChat";
 import {
   AiCaptureResponse,
+  AiRefineResponse,
+  ChatTurn,
   Item,
+  ItemSuggestion,
   ItemCondition,
   ItemType,
   LocationNode,
@@ -74,6 +78,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   const [aiFilled, setAiFilled] = useState<string[]>([]);
   const [aiSimilar, setAiSimilar] = useState<AiCaptureResponse["similar_items"]>([]);
   const [burstAutoAi, setBurstAutoAi] = useState(false);
+  // Set after a capture; the chat that refines it remounts with a new capture.
+  const [aiCaptureId, setAiCaptureId] = useState(0);
 
   const [burstMode, setBurstMode] = useState(false);
   const [burstCount, setBurstCount] = useState(0);
@@ -98,6 +104,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
     setExtraFiles([]);
     setAiFilled([]);
     setAiSimilar([]);
+    setAiCaptureId(0);
   };
 
   const handlePhotoChange = (file: File | null) => {
@@ -167,6 +174,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
       }
       setAiFilled(filled);
       setAiSimilar(res.similar_items);
+      setAiCaptureId((n) => n + 1);
       if (res.barcode_matches.length > 0) {
         setBarcodeMatch(res.barcode_matches[0]);
       }
@@ -180,6 +188,95 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
     } finally {
       setAiLoading(false);
     }
+  };
+
+  // Text fields the chat can change, as the form holds them (strings).
+  const refineFields: Array<{
+    label: string;
+    key: keyof ItemSuggestion;
+    value: string;
+    set: (update: (prev: string) => string) => void;
+  }> = [
+    { label: "nombre", key: "name", value: name, set: setName },
+    { label: "marca", key: "brand", value: brand, set: setBrand },
+    { label: "modelo", key: "model", value: model, set: setModel },
+    { label: "n° de serie", key: "serial_number", value: serialNumber, set: setSerialNumber },
+    { label: "código", key: "barcode", value: barcode, set: setBarcode },
+    { label: "notas", key: "notes", value: notes, set: setNotes },
+    { label: "garantía", key: "warranty_until", value: warrantyUntil, set: setWarrantyUntil },
+    { label: "fecha de compra", key: "purchase_date", value: purchaseDate, set: setPurchaseDate },
+    { label: "precio", key: "purchase_price", value: purchasePrice, set: setPurchasePrice },
+  ];
+
+  const tagNames = (ids: number[]) =>
+    tags.filter((t) => ids.includes(t.id)).map((t) => t.name).sort();
+
+  // The form as it is now, so the model sees the user's own edits too.
+  const formSnapshot = (): ItemSuggestion => ({
+    name: name.trim() || null,
+    brand: brand.trim() || null,
+    model: model.trim() || null,
+    serial_number: serialNumber.trim() || null,
+    barcode: barcode.trim() || null,
+    item_type: itemType,
+    unit: unit || null,
+    quantity: Number(quantity) || null,
+    condition,
+    purchase_date: purchaseDate || null,
+    purchase_price: purchasePrice ? Number(purchasePrice) : null,
+    warranty_until: warrantyUntil || null,
+    notes: notes.trim() || null,
+    suggested_tags: tagNames(selectedTags),
+    confidence: null,
+  });
+
+  const refineWithAi = async (message: string, history: ChatTurn[]): Promise<string> => {
+    const sent = formSnapshot();
+    const fd = new FormData();
+    if (photoFile) fd.append("files", photoFile);
+    extraFiles.forEach((f) => fd.append("files", f));
+    fd.append("suggestion", JSON.stringify(sent));
+    fd.append("message", message);
+    fd.append("history", JSON.stringify(history));
+    const res = await apiFetch<AiRefineResponse>("/api/ai/refine", { method: "POST", body: fd });
+    const sug = res.suggestion;
+
+    // Only what the model changed is applied; a field the user edited while the
+    // request ran keeps the user's value (the setter compares with what was sent).
+    const changed: string[] = [];
+    for (const f of refineFields) {
+      const before = f.value;
+      const after = sug[f.key] === null || sug[f.key] === undefined ? "" : String(sug[f.key]);
+      if (after.trim() !== before.trim()) {
+        f.set((prev) => (prev === before ? after : prev));
+        changed.push(f.label);
+      }
+    }
+    if (sug.item_type && sug.item_type !== itemType) {
+      setItemType(sug.item_type);
+      changed.push("tipo");
+    }
+    if (sug.unit && sug.unit !== unit) {
+      setUnit(sug.unit);
+      changed.push("unidad");
+    }
+    if (sug.quantity && sug.quantity !== sent.quantity) {
+      setQuantity(String(sug.quantity));
+      changed.push("cantidad");
+    }
+    if (sug.condition && sug.condition !== condition) {
+      setCondition(sug.condition);
+      changed.push("estado");
+    }
+    if (tagNames(res.tag_ids).join("|") !== sent.suggested_tags.join("|")) {
+      setSelectedTags(res.tag_ids);
+      changed.push("etiquetas");
+    }
+    setAiFilled(changed);
+    setAiSimilar(res.similar_items);
+    if (res.barcode_matches.length > 0) setBarcodeMatch(res.barcode_matches[0]);
+    setStatusMsg(changed.length > 0 ? `IA cambió: ${changed.join(", ")}.` : null);
+    return res.reply;
   };
 
   const aiRing = (label: string) =>
@@ -510,6 +607,14 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                     />
                   </label>
                 </div>
+                {aiCaptureId > 0 && (
+                  <AiRefineChat
+                    key={aiCaptureId}
+                    onSend={refineWithAi}
+                    disabled={aiLoading}
+                    placeholder="Ej.: la marca es Makita"
+                  />
+                )}
                 {burstMode && (
                   <label className="flex items-center gap-2 text-xs text-slate-500">
                     <input

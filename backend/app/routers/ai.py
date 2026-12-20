@@ -4,10 +4,14 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
+from pydantic import TypeAdapter
+from pydantic import ValidationError as PydanticValidationError
+
 from app.auth import get_current_user
 from app.config import get_settings
 from app.database import get_db
-from app.schemas import ItemSuggestion
+from app.errors import ValidationError
+from app.schemas import ChatTurn, ItemRefinement, ItemSuggestion, RefineRequest
 from app.services import ai
 from app.services.barcode import lookup_barcode_external
 from app.services.items import find_by_barcode
@@ -71,7 +75,11 @@ async def capture_item(
 
     text = f"Pista del usuario: {hint.strip()}" if hint and hint.strip() else None
     suggestion, provider = await ai.extract(CAPTURE_PROMPT, ItemSuggestion, text=text, files=blobs)
+    return {"provider": provider, **await _with_matches(db, suggestion)}
 
+
+async def _with_matches(db: sqlite3.Connection, suggestion: ItemSuggestion) -> dict[str, Any]:
+    """Adds known tags, items with the same barcode and similar names to a suggestion."""
     barcode_matches: list[dict[str, Any]] = []
     if suggestion.barcode:
         barcode_matches = find_by_barcode(db, suggestion.barcode)
@@ -93,9 +101,37 @@ async def capture_item(
         similar = [dict(r) for r in db.execute(f"SELECT id, name, brand, model, quantity, unit FROM items WHERE id IN ({ph})", similar_ids)]
 
     return {
-        "provider": provider,
         "suggestion": suggestion.model_dump(),
         "tag_ids": _match_tags(db, suggestion.suggested_tags),
         "barcode_matches": barcode_matches,
         "similar_items": similar,
     }
+
+
+@router.post("/refine")
+async def refine_item(
+    files: list[UploadFile] = File(default=[]),
+    suggestion: str = Form(..., max_length=20_000),
+    message: str = Form(..., max_length=1000),
+    history: str = Form(default="[]", max_length=50_000),
+    _: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    """Chat turn over a capture: the form as it is now, prior turns and a request. Creates nothing.
+
+    The photos are sent again on every turn so the model can re-read a label when asked to.
+    """
+    if len(files) > MAX_FILES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Envía como máximo {MAX_FILES} archivos")
+    try:
+        current = ItemSuggestion.model_validate_json(suggestion)
+        request = RefineRequest(message=message, history=TypeAdapter(list[ChatTurn]).validate_json(history))
+    except PydanticValidationError as exc:
+        raise ValidationError("La ficha o la conversación enviadas no son válidas") from exc
+    blobs = await _read_capture_files(files)
+
+    text = ai.refine_text(current, [(t.role, t.content) for t in request.history], request.message.strip())
+    result, provider = await ai.extract(
+        CAPTURE_PROMPT + ai.REFINE_INSTRUCTIONS, ItemRefinement, text=text, files=blobs
+    )
+    return {"provider": provider, "reply": result.reply, **await _with_matches(db, result.suggestion)}

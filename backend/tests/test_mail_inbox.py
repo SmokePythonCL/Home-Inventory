@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.errors import DomainError, UnavailableError
-from app.schemas import PurchaseExtraction, PurchaseLine
+from app.schemas import PurchaseExtraction, PurchaseLine, PurchaseRefinement
 from app.services import ai, mail_ingest
 from tests.helpers import setup_admin
 
@@ -231,3 +231,44 @@ def test_model_dates_are_validated():
     extraction = PurchaseExtraction(is_purchase=True, purchase_date="14/12/2026")
     assert extraction.purchase_date is None
     assert PurchaseExtraction(is_purchase=True, purchase_date="2026-12-14T10:00").purchase_date == "2026-12-14"
+
+
+def test_refine_replaces_lines_and_is_guarded(client: TestClient, mail_env, monkeypatch):
+    setup_admin(client)
+    _sync()
+    purchase = client.get("/api/inbox").json()[0]
+    seen: dict = {}
+
+    async def fake_refine(prompt, schema, text=None, files=None):
+        seen["text"] = text
+        assert schema is PurchaseRefinement
+        return PurchaseRefinement(
+            reply="Quité las pilas.",
+            extraction=PurchaseExtraction(
+                is_purchase=True, merchant="Tienda", currency="CLP",
+                items=[PurchaseLine(name="Taladro percutor", brand="Bosch", quantity=2)],
+            ),
+        ), "gemini"
+
+    monkeypatch.setattr(ai, "extract", fake_refine)
+    res = client.post(f"/api/inbox/{purchase['id']}/refine", json={"message": "Las pilas no venían; eran 2 taladros"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["reply"] == "Quité las pilas."
+    assert [(l["name"], l["quantity"]) for l in body["purchase"]["lines"]] == [("Taladro percutor", 2)]
+    # The model saw the email, the current lines and the request
+    assert "Taladro percutor Bosch" in seen["text"]
+    assert '"name":"Pilas AA"' in seen["text"]
+    assert seen["text"].endswith("Las pilas no venían; eran 2 taladros")
+
+    async def failing(prompt, schema, text=None, files=None):
+        raise UnavailableError("modelo caído")
+
+    monkeypatch.setattr(ai, "extract", failing)
+    assert client.post(f"/api/inbox/{purchase['id']}/refine", json={"message": "otra cosa"}).status_code == 503
+    assert len(client.get(f"/api/inbox/{purchase['id']}").json()["lines"]) == 1  # untouched
+
+    line = body["purchase"]["lines"][0]
+    client.post(f"/api/inbox/{purchase['id']}/import", json={"lines": [{"line_id": line["id"], "action": "create"}]})
+    monkeypatch.setattr(ai, "extract", fake_refine)
+    assert client.post(f"/api/inbox/{purchase['id']}/refine", json={"message": "x"}).status_code == 400

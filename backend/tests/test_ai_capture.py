@@ -116,3 +116,60 @@ def test_capture_invalid_model_output_is_503(client: TestClient, monkeypatch, mo
         200, json={"candidates": [{"content": {"parts": [{"text": "no es json"}]}}]}
     )
     assert _capture(client).status_code == 503
+
+
+def test_refine_sends_form_history_and_photos_and_returns_reply(client: TestClient, monkeypatch, mock_http):
+    _configure(monkeypatch, gemini=True, local=False)
+    setup_admin(client)
+    tag = client.post("/api/tags", json={"name": "Jardín"}).json()
+    seen: dict = {}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        parts = body["contents"][0]["parts"]
+        seen["prompt"] = parts[0]["text"]
+        seen["text"] = parts[1]["text"]
+        seen["images"] = [p for p in parts if "inline_data" in p]
+        seen["schema"] = body["generationConfig"]["responseJsonSchema"]
+        return httpx.Response(200, json=_gemini_reply({
+            "reply": "Cambié la marca a Makita.",
+            "suggestion": {"name": "Sopladora", "brand": "Makita", "suggested_tags": ["jardin"]},
+        }))
+
+    mock_http["handler"] = handler
+    res = client.post(
+        "/api/ai/refine",
+        files=[("files", ("foto.jpg", _jpeg(), "image/jpeg"))],
+        data={
+            "suggestion": json.dumps({"name": "Sopladora", "brand": "Bosch"}),
+            "message": "La marca es Makita",
+            "history": json.dumps([
+                {"role": "user", "content": "¿Qué modelo es?"},
+                {"role": "assistant", "content": "No se lee en la foto."},
+            ]),
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["reply"] == "Cambié la marca a Makita."
+    assert data["suggestion"]["brand"] == "Makita"
+    assert data["tag_ids"] == [tag["id"]]
+    assert "Pedido del usuario" in seen["prompt"]
+    assert '"brand":"Bosch"' in seen["text"]
+    assert "Usuario: ¿Qué modelo es?" in seen["text"]
+    assert seen["text"].endswith("Pedido del usuario:\nLa marca es Makita")
+    assert len(seen["images"]) == 1
+    assert "reply" in seen["schema"]["properties"]
+
+
+def test_refine_rejects_malformed_state(client: TestClient, monkeypatch, mock_http):
+    _configure(monkeypatch, gemini=True, local=False)
+    setup_admin(client)
+    bad_history = client.post(
+        "/api/ai/refine",
+        data={"suggestion": "{}", "message": "hola", "history": json.dumps([{"role": "system", "content": "x"}])},
+    )
+    assert bad_history.status_code == 400
+    bad_form = client.post("/api/ai/refine", data={"suggestion": "no es json", "message": "hola"})
+    assert bad_form.status_code == 400
+    assert mock_http["calls"] == []
