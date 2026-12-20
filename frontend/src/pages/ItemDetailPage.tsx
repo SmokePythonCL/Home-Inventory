@@ -1,11 +1,12 @@
 import { FormEvent, useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Camera,
   Edit3,
   FileText,
   Handshake,
+  ImageIcon,
   MapPin,
   Minus,
   Package,
@@ -16,6 +17,8 @@ import {
 } from "lucide-react";
 import { Item, ItemCondition, LocationNode } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
+import { PhotoPicker } from "../components/PhotoPicker";
+import { StockAdjustSheet, StockReason } from "../components/StockAdjustSheet";
 
 interface ItemDetailPageProps {
   onStatsChange?: () => void;
@@ -24,11 +27,14 @@ interface ItemDetailPageProps {
 export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const notice = (useLocation().state as { notice?: string } | null)?.notice;
 
   const [item, setItem] = useState<Item | null>(null);
   const [locations, setLocations] = useState<LocationNode[]>([]);
   const [editing, setEditing] = useState(false);
   const [showLoanModal, setShowLoanModal] = useState(false);
+  const [showPhotoPicker, setShowPhotoPicker] = useState(false);
+  const [showStockSheet, setShowStockSheet] = useState(false);
 
   // Edit state
   const [editName, setEditName] = useState("");
@@ -65,17 +71,26 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
     apiFetch<LocationNode[]>("/api/locations").then(setLocations).catch(() => {});
   }, [id]);
 
-  const adjustStock = async (delta: number) => {
+  const adjustStock = async (delta: number, reason?: StockReason) => {
     if (!item) return;
     await apiFetch(`/api/items/${item.id}/adjust-stock`, {
       method: "POST",
       body: JSON.stringify({
         delta,
-        reason: delta > 0 ? "reposicion" : "uso",
+        reason: reason ?? (delta > 0 ? "reposicion" : "uso"),
       }),
     });
     load();
     onStatsChange?.();
+  };
+
+  const handlePhotoFromUrl = async (url: string, _thumb: string | null, keepCurrent: boolean) => {
+    if (!item) return;
+    await apiFetch(`/api/items/${item.id}/photo-url`, {
+      method: "POST",
+      body: JSON.stringify({ url, keep_current: keepCurrent }),
+    });
+    load();
   };
 
   const handlePhotoUpload = async (file: File | undefined) => {
@@ -201,6 +216,12 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
         </div>
       </div>
 
+      {notice && (
+        <div className="text-xs px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300">
+          {notice}
+        </div>
+      )}
+
       {/* Main Card */}
       <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row gap-4">
         <div className="relative w-full sm:w-44 h-44 rounded-xl bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 flex items-center justify-center">
@@ -215,7 +236,19 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
           ) : (
             <Package className="w-10 h-10 text-slate-400" />
           )}
-          <label className="cursor-pointer absolute bottom-2 right-2 p-2 rounded-xl bg-black/70 text-white hover:bg-black">
+          <button
+            type="button"
+            onClick={() => setShowPhotoPicker(true)}
+            aria-label="Buscar foto o usar una URL"
+            title="Buscar foto o usar una URL"
+            className="absolute bottom-2 right-12 p-2 rounded-xl bg-black/70 text-white hover:bg-black"
+          >
+            <ImageIcon className="w-4 h-4" />
+          </button>
+          <label
+            className="cursor-pointer absolute bottom-2 right-2 p-2 rounded-xl bg-black/70 text-white hover:bg-black"
+            aria-label="Tomar foto"
+          >
             <Camera className="w-4 h-4" />
             <input
               type="file"
@@ -262,9 +295,14 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
               >
                 <Minus className="w-4 h-4" />
               </button>
-              <span className="px-3 text-sm font-bold">
+              <button
+                type="button"
+                onClick={() => setShowStockSheet(true)}
+                className="px-3 py-1 text-sm font-bold rounded-lg hover:bg-white/70 dark:hover:bg-[#1C2024] underline decoration-dotted underline-offset-4"
+                title="Registrar uso, reposición o conteo"
+              >
                 {item.quantity} {item.unit}
-              </span>
+              </button>
               <button
                 type="button"
                 onClick={() => adjustStock(1)}
@@ -443,7 +481,15 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
                   rel="noreferrer"
                   className="flex items-center gap-2 min-w-0 text-[#2563EB] hover:underline"
                 >
-                  <FileText className="w-4 h-4 shrink-0" />
+                  {att.mime_type.startsWith("image/") ? (
+                    <img
+                      src={`/api/media/attachments/${att.file_path}`}
+                      alt=""
+                      className="w-10 h-10 rounded-lg object-cover shrink-0"
+                    />
+                  ) : (
+                    <FileText className="w-4 h-4 shrink-0" />
+                  )}
                   <span className="truncate">
                     [{att.kind}] {att.filename}
                   </span>
@@ -546,6 +592,24 @@ export function ItemDetailPage({ onStatsChange }: ItemDetailPageProps) {
             </div>
           </form>
         </div>
+      )}
+      {showPhotoPicker && (
+        <PhotoPicker
+          initialQuery={[item.name, item.brand, item.model].filter(Boolean).join(" ")}
+          barcode={item.barcode || undefined}
+          hasCurrentPhoto={Boolean(item.photo_path)}
+          onClose={() => setShowPhotoPicker(false)}
+          onPick={handlePhotoFromUrl}
+        />
+      )}
+      {showStockSheet && (
+        <StockAdjustSheet
+          name={item.name}
+          quantity={item.quantity}
+          unit={item.unit}
+          onClose={() => setShowStockSheet(false)}
+          onConfirm={(delta, reason) => adjustStock(delta, reason)}
+        />
       )}
     </div>
   );

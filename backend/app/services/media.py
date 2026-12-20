@@ -108,3 +108,15 @@ def read_attachment(file_path: str) -> Optional[bytes]:
     if source.parent != settings.attachments_dir.resolve() or not source.is_file():
         return None
     return source.read_bytes()
+
+
+def photo_to_attachment(filename: str) -> Optional[str]:
+    """Copies a stored item photo into the attachments folder; None if it is missing."""
+    settings = get_settings()
+    settings.ensure_dirs()
+    source = (settings.photos_dir / Path(filename).name).resolve()
+    if source.parent != settings.photos_dir.resolve() or not source.is_file():
+        return None
+    dest_name = f"att_{uuid.uuid4().hex[:12]}.webp"
+    shutil.copyfile(source, settings.attachments_dir / dest_name)
+    return dest_name

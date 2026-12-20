@@ -5,6 +5,7 @@ from typing import Any, Optional
 from app.errors import NotFoundError
 from app.schemas import ItemCreate, ItemUpdate
 from app.services.item_rows import enrich_items, items_by_ids
+from app.services.media import delete_attachment_file, delete_photo, photo_to_attachment, save_photo_webp
 from app.services.search import matching_item_ids
 from app.services.locations import (
     ensure_location_exists,
@@ -325,3 +326,32 @@ def shopping_list(db: sqlite3.Connection) -> list[dict[str, Any]]:
         """
     ).fetchall()
     return enrich_items(db, rows)
+
+
+def replace_photo(
+    db: sqlite3.Connection, item_id: int, raw_bytes: bytes, keep_previous: bool = False
+) -> dict[str, Any]:
+    """Sets the item's main photo. With keep_previous, the old one stays as a 'photo' attachment."""
+    old_photo = get_item_row(db, item_id)["photo_path"]
+    new_filename = save_photo_webp(raw_bytes, prefix=f"item_{item_id}")
+    kept = photo_to_attachment(old_photo) if keep_previous and old_photo else None
+    try:
+        if kept:
+            db.execute(
+                "INSERT INTO attachments (item_id, kind, filename, file_path, mime_type) VALUES (?, 'photo', ?, ?, 'image/webp')",
+                (item_id, "Foto propia.webp", kept),
+            )
+        db.execute(
+            "UPDATE items SET photo_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (new_filename, item_id),
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        delete_photo(new_filename)
+        if kept:
+            delete_attachment_file(kept)
+        raise
+    if old_photo and old_photo != new_filename:
+        delete_photo(old_photo)
+    return get_item(db, item_id)

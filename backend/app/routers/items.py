@@ -8,6 +8,7 @@ from app.schemas import (
     BulkUpdateItemsRequest,
     ItemCreate,
     ItemUpdate,
+    PhotoFromUrlRequest,
     StockAdjustRequest,
 )
 from app.services import items as item_service
@@ -18,8 +19,8 @@ from app.services.media import (
     delete_attachment_file,
     delete_photo,
     save_attachment,
-    save_photo_webp,
 )
+from app.services.product_images import fetch_image
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -208,23 +209,20 @@ async def upload_item_photo(
     _: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    row = db.execute("SELECT photo_path FROM items WHERE id = ?", (item_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Ítem no encontrado")
+    return item_service.replace_photo(db, item_id, await file.read())
 
-    raw_bytes = await file.read()
-    new_filename = save_photo_webp(raw_bytes, prefix=f"item_{item_id}")
-    old_photo = row["photo_path"]
 
-    db.execute(
-        "UPDATE items SET photo_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (new_filename, item_id),
-    )
-    db.commit()
-    if old_photo and old_photo != new_filename:
-        delete_photo(old_photo)
-
-    return item_service.get_item(db, item_id)
+@router.post("/{item_id}/photo-url")
+async def set_item_photo_from_url(
+    item_id: int,
+    body: PhotoFromUrlRequest,
+    _: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    """Downloads a picture (pasted URL or a search result) and makes it the main photo."""
+    item_service.get_item_row(db, item_id)
+    raw = await fetch_image(str(body.url))
+    return item_service.replace_photo(db, item_id, raw, keep_previous=body.keep_current)
 
 
 @router.post("/{item_id}/attachments", status_code=status.HTTP_201_CREATED)

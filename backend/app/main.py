@@ -12,7 +12,7 @@ from app.auth import get_current_user
 from app.config import get_settings
 from app.database import init_db
 from app.errors import DomainError
-from app.routers import ai, auth, import_export, inbox, mcp, oauth, items, loans, locations, search, stats, tags
+from app.routers import ai, auth, images, import_export, inbox, mcp, oauth, items, loans, locations, search, stats, tags
 from app.services.backup import maybe_run_weekly_backup
 from app.services.mail_ingest import mail_poll_loop
 
@@ -69,6 +69,7 @@ app.include_router(import_export.router)
 app.include_router(stats.router)
 app.include_router(search.router)
 app.include_router(ai.router)
+app.include_router(images.router)
 app.include_router(inbox.router)
 app.include_router(oauth.router)
 app.include_router(mcp.router)

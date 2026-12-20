@@ -4,6 +4,7 @@ import {
   Barcode,
   Camera,
   CheckCircle2,
+  ImageIcon,
   Nfc,
   Package,
   Paperclip,
@@ -14,6 +15,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AiRefineChat } from "../components/AiRefineChat";
+import { PhotoPicker } from "../components/PhotoPicker";
 import {
   AiCaptureResponse,
   AiRefineResponse,
@@ -68,6 +70,9 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   const [selectedTags, setSelectedTags] = useState<number[]>([]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  // A picture found on the web; it becomes the main photo and the taken one is kept as attachment.
+  const [catalogPhoto, setCatalogPhoto] = useState<{ url: string; thumbnail: string | null } | null>(null);
+  const [showPhotoPicker, setShowPhotoPicker] = useState(false);
   const [purchaseDate, setPurchaseDate] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
 
@@ -385,6 +390,20 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
           body: fd,
         });
       }
+      let photoNotice: string | null = null;
+      if (catalogPhoto) {
+        try {
+          await apiFetch(`/api/items/${created.id}/photo-url`, {
+            method: "POST",
+            body: JSON.stringify({ url: catalogPhoto.url, keep_current: true }),
+          });
+        } catch (err) {
+          // The item exists already: report it instead of failing the whole save.
+          photoNotice = `No se pudo descargar la foto elegida (${
+            err instanceof ApiError ? err.message : "error de red"
+          }). Puedes elegir otra desde la ficha.`;
+        }
+      }
 
       onStatsChange?.();
 
@@ -401,9 +420,10 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         setPurchasePrice("");
         resetAi();
         handlePhotoChange(null);
-        setStatusMsg(`Guardado "${created.name}". Listo para el siguiente.`);
+        setCatalogPhoto(null);
+        setStatusMsg(photoNotice ?? `Guardado "${created.name}". Listo para el siguiente.`);
       } else {
-        navigate(`/items/${created.id}`);
+        navigate(`/items/${created.id}`, { state: photoNotice ? { notice: photoNotice } : undefined });
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Error al guardar");
@@ -555,6 +575,28 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
             <label className="block text-xs font-semibold text-slate-500 mb-1">
               Foto principal
             </label>
+            {catalogPhoto && (
+              <div className="mb-2 flex items-center gap-2 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                {catalogPhoto.thumbnail ? (
+                  <img src={catalogPhoto.thumbnail} alt="Foto elegida" className="w-14 h-14 rounded-lg object-contain bg-white" />
+                ) : (
+                  <ImageIcon className="w-6 h-6 m-4 text-slate-400" />
+                )}
+                <div className="flex-1 min-w-0 text-xs">
+                  <div className="font-semibold">Foto elegida de la web</div>
+                  <div className="text-slate-500 truncate">
+                    {photoFile ? "Tu foto se guardará como adjunto." : catalogPhoto.url}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCatalogPhoto(null)}
+                  className="px-2 py-1 text-xs text-red-600"
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
             <label className="cursor-pointer flex items-center justify-center gap-2 h-24 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-[#D97706] overflow-hidden">
               {photoPreview ? (
                 <img
@@ -576,6 +618,22 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                 onChange={(e) => handlePhotoChange(e.target.files?.[0] || null)}
               />
             </label>
+            <button
+              type="button"
+              onClick={() => setShowPhotoPicker(true)}
+              className="mt-2 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5"
+            >
+              <ImageIcon className="w-4 h-4" />
+              {catalogPhoto ? "Cambiar foto de la web" : "Buscar foto en la web o pegar URL"}
+            </button>
+            {showPhotoPicker && (
+              <PhotoPicker
+                initialQuery={[name, brand, model].filter((v) => v.trim()).join(" ")}
+                barcode={barcode.trim() || undefined}
+                onClose={() => setShowPhotoPicker(false)}
+                onPick={async (url, thumbnail) => setCatalogPhoto({ url, thumbnail })}
+              />
+            )}
             {aiEnabled && (
               <div className="mt-2 space-y-1.5">
                 <div className="flex items-center gap-2">

@@ -236,8 +236,8 @@ export function SettingsPage({
       {/* Weekly Backup (admin only: the zip contains the full database) */}
       {user.role === "admin" && (
       <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="font-bold text-sm">Respaldo semanal automático (.zip)</h2>
             <p className="text-xs text-slate-500">
               {stats?.backup.exists
@@ -247,25 +247,25 @@ export function SettingsPage({
                 : "Aún no se ha generado respaldo"}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="grid grid-cols-3 gap-2 sm:flex sm:shrink-0">
             <button
               type="button"
               onClick={handleRunBackup}
               disabled={backingUp}
-              className="px-3 py-2 rounded-xl bg-[#D97706] text-white text-xs font-semibold flex items-center gap-1.5"
+              className="px-2 sm:px-3 py-2 rounded-xl bg-[#D97706] text-white text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center disabled:opacity-50"
             >
               <ArchiveRestore className="w-4 h-4" />
               {backingUp ? "Creando..." : "Respaldar ahora"}
             </button>
             <a
               href="/api/backup/download"
-              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5"
+              className="px-2 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center"
             >
               <Download className="w-4 h-4" />
               Descargar
             </a>
             {user.role === "admin" && (
-              <label className="cursor-pointer px-3 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold flex items-center gap-1.5">
+              <label className="cursor-pointer px-2 sm:px-3 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center">
                 <Upload className="w-4 h-4" />
                 {restoring ? "Restaurando..." : "Restaurar .zip"}
                 <input

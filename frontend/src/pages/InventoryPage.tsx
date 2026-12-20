@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Item, LocationNode, Tag } from "../types";
 import { apiFetch } from "../utils/api";
+import { StockAdjustSheet, StockReason } from "../components/StockAdjustSheet";
 
 interface InventoryPageProps {
   onStatsChange?: () => void;
@@ -105,12 +106,14 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
     return () => clearTimeout(timer);
   }, [fetchItems]);
 
-  const adjustStock = async (item: Item, delta: number) => {
+  const [stockItem, setStockItem] = useState<Item | null>(null);
+
+  const adjustStock = async (item: Item, delta: number, reason?: StockReason) => {
     const updated = await apiFetch<Item>(`/api/items/${item.id}/adjust-stock`, {
       method: "POST",
       body: JSON.stringify({
         delta,
-        reason: delta > 0 ? "reposicion" : "uso",
+        reason: reason ?? (delta > 0 ? "reposicion" : "uso"),
       }),
     });
     setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
@@ -498,9 +501,14 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
                   >
                     <Minus className="w-4 h-4" />
                   </button>
-                  <span className="min-w-10 text-center text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setStockItem(item)}
+                    className="min-w-10 px-1 py-1 text-center text-xs font-bold rounded-lg underline decoration-dotted underline-offset-4"
+                    title="Registrar uso, reposición o conteo"
+                  >
                     {item.quantity} {item.unit}
-                  </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => adjustStock(item, 1)}
@@ -592,6 +600,15 @@ export function InventoryPage({ onStatsChange }: InventoryPageProps) {
             Siguiente
           </button>
         </div>
+      )}
+      {stockItem && (
+        <StockAdjustSheet
+          name={stockItem.name}
+          quantity={stockItem.quantity}
+          unit={stockItem.unit}
+          onClose={() => setStockItem(null)}
+          onConfirm={(delta, reason) => adjustStock(stockItem, delta, reason)}
+        />
       )}
     </div>
   );

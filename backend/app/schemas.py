@@ -1,6 +1,6 @@
 from datetime import date
 from typing import Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
 def _iso_date_or_none(value: Optional[str]) -> Optional[str]:
@@ -123,6 +123,11 @@ class ItemUpdate(BaseModel):
 class StockAdjustRequest(BaseModel):
     delta: float
     reason: Literal["uso", "reposicion", "ajuste"] = "ajuste"
+
+
+class PhotoFromUrlRequest(BaseModel):
+    url: HttpUrl
+    keep_current: bool = Field(default=True, description="Guardar la foto actual como adjunto en vez de borrarla")
 
 
 class BulkUpdateItemsRequest(BaseModel):
