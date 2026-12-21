@@ -13,7 +13,7 @@ Aplicación web progresiva (**PWA móvil-first**) autoalojada en Docker (`linux/
 - **Modo Ráfaga**: Fija una caja/ubicación (manual, NFC o QR) y carga foto + nombre + cantidad de múltiples ítems seguidos.
 - **Buscador global** (`Ctrl/Cmd+K`): ítems y ubicaciones, sin tildes, por subcadena y con tolerancia a errores de tipeo (FTS5 + trigram).
 - **Fichas con IA**: Gemini (o un VLM local) lee la foto, la etiqueta y la boleta y rellena la ficha.
-- **Compras desde el correo**: lee una etiqueta de Gmail por IMAP y deja cada compra lista para importar al inventario.
+- **Compras desde el correo**: reenvía tus compras a una dirección de servicio (Cloudflare Email Worker); un filtro automático descarta la publicidad y cada compra queda lista para importar al inventario.
 - **Servidor MCP con OAuth 2.1** en `/api/mcp` para Claude, Gemini y otros asistentes ([docs/MCP_SETUP.md](docs/MCP_SETUP.md)).
 - **Medios y Adjuntos**: Fotos optimizadas en WebP (máx. 1200 px) + boletas, garantías y manuales PDF (hasta 15 MB).
 - **Excel/CSV y Respaldo semanal + Restauración**: Importación con creación automática de ubicaciones jerárquicas, respaldo semanal único `.zip` atómico (`inventory-backup-latest.zip`) y restauración `.zip` desde Ajustes.
@@ -64,8 +64,9 @@ cd backend
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | IA para fichas y correos | *(vacío)* / `gemini-3.8-flash` |
 | `AI_PROVIDER` | `auto`, `gemini` o `local` | `auto` |
 | `LOCAL_VLM_BASE_URL` | Endpoint OpenAI-compatible opcional (respaldo de Gemini) | *(vacío)* |
-| `MAIL_IMAP_USER` / `MAIL_IMAP_PASSWORD` | Gmail + contraseña de aplicación para leer compras | *(vacío)* |
-| `MAIL_IMAP_FOLDER` | Etiqueta de Gmail a revisar | `Compras` |
+| `MAIL_WEBHOOK_SECRET` | Secreto compartido con el Worker de correo (`mail-worker/`) | *(vacío)* |
+| `MAIL_ADDRESS` | Dirección a la que se reenvían las compras | *(vacío)* |
+| `MAIL_RETENTION_DAYS` | Días que se guardan los correos ya revisados | `30` |
 | `PUBLIC_URL` | Origen público del MCP/OAuth | *(vacío)* |
 
 Detalle de cada integración en [docs/OPERACION.md](docs/OPERACION.md) (secciones 6–8).

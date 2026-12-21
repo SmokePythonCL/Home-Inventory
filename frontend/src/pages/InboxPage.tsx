@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { FileText, Inbox, Mail, RefreshCw } from "lucide-react";
+import { FileText, Inbox, Mail } from "lucide-react";
 import {
   ChatTurn,
   InboxLine,
@@ -9,9 +9,11 @@ import {
   InboxStatus,
   LocationNode,
   MailStatus,
+  SenderAction,
 } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
 import { AiRefineChat } from "../components/AiRefineChat";
+import { CopyAddress, formatDateTime, GmailVerificationNotice } from "../components/MailSetup";
 
 interface InboxPageProps {
   onStatsChange?: () => void;
@@ -125,14 +127,19 @@ function PurchaseCard({
   };
 
   const received = purchase.purchase_date || purchase.received_at?.slice(0, 10);
+  // Offer the rule that would change what happens next time: trust what was set aside, silence the rest.
+  const nextRule: SenderAction = purchase.status === "ignored" ? "allow" : "block";
 
   return (
     <div className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="font-semibold text-sm truncate">
-            {purchase.merchant || purchase.sender || "Remitente desconocido"}
+            {purchase.merchant || purchase.original_sender || purchase.sender || "Remitente desconocido"}
           </div>
+          {purchase.merchant && purchase.original_sender && (
+            <div className="text-xs text-slate-500 truncate">{purchase.original_sender}</div>
+          )}
           <div className="text-xs text-slate-500 truncate">{purchase.subject}</div>
           <div className="text-xs text-slate-500">
             {received}
@@ -158,6 +165,12 @@ function PurchaseCard({
               {f.filename}
             </a>
           ))}
+        </div>
+      )}
+
+      {purchase.filter_reason && purchase.status === "ignored" && (
+        <div className="text-xs px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+          {purchase.filter_reason}
         </div>
       )}
 
@@ -285,7 +298,26 @@ function PurchaseCard({
             onClick={() => run(() => apiFetch(`/api/inbox/${purchase.id}/retry`, { method: "POST" }))}
             className="px-3 py-2 rounded-xl bg-[#7C3AED] text-white text-xs font-semibold disabled:opacity-50"
           >
-            {busy ? "Analizando..." : "Volver a analizar"}
+            {busy ? "Analizando..." : purchase.status === "ignored" ? "Analizar igual" : "Volver a analizar"}
+          </button>
+        )}
+        {purchase.sender_domain && purchase.sender_rule !== nextRule && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              run(() =>
+                apiFetch(`/api/inbox/senders/${encodeURIComponent(purchase.sender_domain!)}`, {
+                  method: "PUT",
+                  body: JSON.stringify({ action: nextRule }),
+                })
+              )
+            }
+            className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold"
+          >
+            {nextRule === "block"
+              ? `Ignorar siempre ${purchase.sender_domain}`
+              : `Confiar en ${purchase.sender_domain}`}
           </button>
         )}
         {purchase.status !== "ignored" && purchase.status !== "imported" && (
@@ -309,7 +341,6 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
   const [status, setStatus] = useState<MailStatus | null>(null);
   const [locations, setLocations] = useState<LocationNode[]>([]);
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -336,28 +367,6 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
     apiFetch<LocationNode[]>("/api/locations").then(setLocations).catch(() => {});
   }, []);
 
-  const handleSync = async () => {
-    setSyncing(true);
-    setMessage(null);
-    try {
-      const res = await apiFetch<{ status: string; fetched?: number; created?: number }>(
-        "/api/inbox/sync",
-        { method: "POST" }
-      );
-      setMessage(
-        res.status === "running"
-          ? "Ya hay una sincronización en curso."
-          : `Revisados ${res.fetched} correos nuevos, ${res.created} agregados.`
-      );
-      await load();
-      onStatsChange?.();
-    } catch (err) {
-      setMessage(err instanceof ApiError ? err.message : "No se pudo sincronizar");
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const changed = () => {
     load();
     onStatsChange?.();
@@ -378,28 +387,21 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
           </h1>
           {status && (
             <p className="text-xs text-slate-500">
-              {status.enabled
-                ? `Etiqueta «${status.folder}» · cada ${status.poll_minutes} min · ${
-                    status.last_sync_at
-                      ? `última revisión ${new Date(status.last_sync_at).toLocaleString("es-CL")}`
-                      : "sin revisar aún"
-                  }`
-                : "Correo no configurado"}
+              {status.enabled ? (
+                <>
+                  Reenvía tus compras a{" "}
+                  {status.address ? <CopyAddress address={status.address} /> : "la dirección de servicio"} ·
+                  último correo {formatDateTime(status.last_received_at)}
+                </>
+              ) : (
+                "Correo no configurado"
+              )}
             </p>
           )}
         </div>
-        {status?.enabled && (
-          <button
-            type="button"
-            onClick={handleSync}
-            disabled={syncing}
-            className="px-3 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 shrink-0"
-          >
-            <RefreshCw className={`w-4 h-4 ${syncing ? "animate-spin" : ""}`} />
-            {syncing ? "Revisando..." : "Revisar ahora"}
-          </button>
-        )}
       </div>
+
+      {status && <GmailVerificationNotice status={status} onDismissed={load} />}
 
       {status && !status.enabled && (
         <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#1C2024] text-sm space-y-1">
@@ -408,9 +410,9 @@ export function InboxPage({ onStatsChange }: InboxPageProps) {
             Conecta tu correo
           </div>
           <p className="text-xs text-slate-500">
-            Define MAIL_IMAP_USER y MAIL_IMAP_PASSWORD (contraseña de aplicación de Google) en el
-            .env del servidor, y crea en Gmail un filtro que etiquete los correos de compra como
-            «{status.folder}». Ver docs/OPERACION.md.
+            Despliega el Worker de <code>mail-worker/</code>, define MAIL_WEBHOOK_SECRET y MAIL_ADDRESS en
+            el .env del servidor y crea en Gmail un filtro que reenvíe tus compras a esa dirección. Ver
+            docs/OPERACION.md.
           </p>
         </div>
       )}

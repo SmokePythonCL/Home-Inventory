@@ -1,0 +1,15 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "home-inventory-mail",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": false,
+	"vars": {
+		"WEBHOOK_URL": "https://inventario.superx.cl/api/inbox/email"
+	},
+	// Messages the app could not take (eqe offline) wait here, 7 days at most.
+	"kv_namespaces": [{ "binding": "PENDING" }],
+	"triggers": { "crons": ["*/15 * * * *"] },
+	"observability": { "enabled": true }
+	// Secrets (wrangler secret put): WEBHOOK_SECRET, ALLOWED_SENDERS
+}

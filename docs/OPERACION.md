@@ -114,18 +114,31 @@ Opciones disponibles:
 
 La clave viaja en el header `x-goog-api-key`, nunca en la URL. En el plan gratuito de Gemini, Google puede usar el contenido enviado (fotos, correos) para mejorar sus modelos; con facturación activa no.
 
-## 7. Compras desde el correo (Gmail por IMAP)
+## 7. Compras desde el correo (`compras@kran.superx.cl`)
 
-1. En la cuenta de Google: activa la verificación en dos pasos y crea una **contraseña de aplicación** (Cuenta → Seguridad → Contraseñas de aplicaciones).
-2. En Gmail crea la etiqueta `Compras` y un filtro que la aplique a los correos de compra (por ejemplo `from:(mercadolibre.cl OR falabella.com OR sodimac.cl OR easy.cl OR paris.cl)` o asuntos con «pedido», «compra», «boleta»).
-3. En el `.env` del teléfono:
-   ```env
-   MAIL_IMAP_USER=tu-correo@gmail.com
-   MAIL_IMAP_PASSWORD=<contraseña de aplicación de 16 letras>
-   MAIL_IMAP_FOLDER=Compras
-   MAIL_POLL_MINUTES=15
-   ```
-4. Redespliega. La app revisa la etiqueta cada 15 minutos (la primera vez, solo los últimos `MAIL_INITIAL_DAYS` = 30 días), en modo solo lectura: no marca correos como leídos ni los mueve.
+No se lee ningún buzón: los correos de compra se **reenvían** a `compras@kran.superx.cl`. Cloudflare Email Routing los entrega al Worker `home-inventory-mail` (`mail-worker/`), que los envía firmados (HMAC-SHA256) a `POST /api/inbox/email` y no guarda nada. Si el teléfono está apagado, el Worker deja el correo en KV hasta 7 días y lo reintenta cada 15 minutos.
+
+```
+Gmail (filtro o reenvío manual) → compras@kran.superx.cl → Email Worker → https://inventario.superx.cl/api/inbox/email
+```
+
+**Puesta en marcha** (detalle en `mail-worker/README.md`):
+
+1. Genera el secreto y guárdalo en el `.env` del teléfono como `MAIL_WEBHOOK_SECRET` (más `MAIL_ADDRESS=compras@kran.superx.cl`). Redespliega.
+2. Despliega el Worker con el mismo secreto y la lista de remitentes permitidos (`ALLOWED_SENDERS`: tus direcciones y `forwarding-noreply@google.com`).
+3. En Cloudflare → `superx.cl` → Email Routing → Routing rules: `compras@kran.superx.cl` → *Send to a Worker* → `home-inventory-mail`.
+4. En Gmail → Configuración → Reenvío, agrega `compras@kran.superx.cl`. Google envía un código a esa dirección: aparece en **Ajustes → Compras por correo** (y en la bandeja). Escríbelo en Gmail.
+5. Crea un filtro en Gmail que reenvíe las compras, por ejemplo `from:(mercadolibre.cl OR falabella.com OR sodimac.cl OR easy.cl OR paris.cl OR lider.cl)` → *Reenviar a* `compras@kran.superx.cl`. También puedes reenviar a mano cualquier correo («Fwd:»): la app toma el remitente original del bloque citado.
+
+**Filtro automático.** Antes de gastar una llamada a la IA:
+
+- Las reglas por dominio de la tienda mandan. Se aprenden solas: importar una compra marca la tienda como confiable, y tres correos descartados (por la IA o con «No es una compra») sin ninguna compra la silencian. Un silencio aprendido deja pasar igual los correos con número de pedido. Las reglas puestas a mano (en la tarjeta o en Ajustes) no se sobrescriben.
+- Para tiendas sin regla, una puntuación de palabras (pedido, boleta, total… contra oferta, descuento, `List-Unsubscribe`) descarta la publicidad evidente como «Parece publicidad».
+- Un aviso de despacho del mismo pedido (misma tienda y número) no crea una segunda compra.
+
+Todo lo descartado queda en **Ignoradas** con su motivo y el botón **«Analizar igual»**.
+
+**Retención.** Una vez al día se borran los correos importados, ignorados o con error de más de `MAIL_RETENTION_DAYS` (30) días, con sus archivos. Los pendientes de revisar no se borran. Al importar, la boleta ya queda copiada como adjunto del ítem.
 
 Cada correo pasa por la IA: los que no son compras quedan en **Ignoradas**, y las compras en **Compras por correo** (menú «Más» o «Correo» en escritorio) con una línea por producto. Por línea eliges **crear ítem** (con ubicación y cantidad), **sumar stock** al ítem existente sugerido o **descartar**; la boleta PDF adjunta se copia a cada ítem como adjunto `receipt`. Si la IA falla, el correo queda en **Con error** y se puede volver a analizar. Mientras no hayas importado ninguna línea, **«Ajustar con IA»** permite corregir la lectura conversando («las pilas no venían», «el precio es por caja»): el modelo relee el correo y reemplaza las líneas. Si la llamada falla, las líneas actuales no se tocan.
 
