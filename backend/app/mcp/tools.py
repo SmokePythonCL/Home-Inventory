@@ -188,7 +188,7 @@ def _import_inbox(db, a: ImportInboxArgs, user):
     return inbox_service.import_purchase(db, a.purchase_id, InboxImportRequest(lines=a.lines), user["id"])
 
 
-UNTRUSTED_EMAIL_FIELDS = ("subject", "sender", "merchant", "order_id", "message_id")
+UNTRUSTED_EMAIL_FIELDS = ("subject", "sender", "original_sender", "sender_domain", "merchant", "order_id", "message_id")
 
 
 def _inbox_list(db, a: InboxListArgs, _):

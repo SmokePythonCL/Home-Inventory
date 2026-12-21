@@ -241,6 +241,10 @@ class InboxLineDecision(BaseModel):
     quantity: Optional[float] = Field(default=None, gt=0)
 
 
+class SenderRuleUpdate(BaseModel):
+    action: Literal["allow", "block"]
+
+
 class InboxImportRequest(BaseModel):
     lines: list[InboxLineDecision] = Field(min_length=1)
     attach_receipt: bool = True

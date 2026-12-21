@@ -15,6 +15,7 @@ import {
 import { StatsResponse, Tag, User } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
 import { McpConnections } from "../components/McpConnections";
+import { MailSettings } from "../components/MailSetup";
 
 interface SettingsPageProps {
   user: User;
@@ -289,6 +290,8 @@ export function SettingsPage({
         )}
       </div>
       )}
+
+      <MailSettings isAdmin={user.role === "admin"} />
 
       {user.role === "admin" && <McpConnections />}
 

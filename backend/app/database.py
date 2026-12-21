@@ -306,12 +306,46 @@ def _migration_oauth(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_mail_webhook(conn: sqlite3.Connection) -> None:
+    """Email arrives pushed by a Worker instead of read over IMAP; senders get learned rules."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(inbox_purchases)")}
+    for column in ("original_sender", "filter_reason"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE inbox_purchases ADD COLUMN {column} TEXT")
+    conn.executescript(
+        """
+        DROP TABLE IF EXISTS mail_state;
+
+        CREATE TABLE IF NOT EXISTS mail_inbox_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_received_at TEXT,
+            last_error TEXT,
+            gmail_verification_code TEXT,
+            gmail_verification_url TEXT,
+            gmail_verification_at TEXT
+        );
+        INSERT OR IGNORE INTO mail_inbox_state (id) VALUES (1);
+
+        CREATE TABLE IF NOT EXISTS mail_sender_rules (
+            domain TEXT PRIMARY KEY,
+            action TEXT CHECK (action IN ('allow', 'block')),  -- NULL: only counters, no rule yet
+            source TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto', 'manual')),
+            imported_count INTEGER NOT NULL DEFAULT 0,
+            ignored_count INTEGER NOT NULL DEFAULT 0,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_inbox_purchases_order ON inbox_purchases(merchant, order_id);
+        """
+    )
+
+
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
 # executescript() commits as it goes, so every migration must be safe to run again after a crash.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_trigram_search,
     _migration_mail_inbox,
     _migration_oauth,
+    _migration_mail_webhook,
 ]
 
 

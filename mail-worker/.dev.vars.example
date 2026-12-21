@@ -1,0 +1,3 @@
+WEBHOOK_SECRET=cambia-esto
+ALLOWED_SENDERS=yo@gmail.com,forwarding-noreply@google.com
+WEBHOOK_URL=http://127.0.0.1:8081/api/inbox/email

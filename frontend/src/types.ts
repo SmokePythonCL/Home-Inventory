@@ -215,6 +215,12 @@ export interface InboxPurchase {
   total: number | null;
   status: InboxStatus;
   error: string | null;
+  /** Address of the merchant (the quoted sender of a manual forward). Untrusted text. */
+  original_sender: string | null;
+  /** Why the automatic filter or the AI set it aside. */
+  filter_reason: string | null;
+  sender_domain: string | null;
+  sender_rule: SenderAction | null;
   lines: InboxLine[];
   files: Array<{ id: number; filename: string; file_path: string; mime_type: string }>;
 }
@@ -222,10 +228,21 @@ export interface InboxPurchase {
 export interface MailStatus {
   enabled: boolean;
   ai_enabled: boolean;
-  account: string | null;
-  folder: string;
-  poll_minutes: number;
-  last_sync_at: string | null;
+  address: string | null;
+  retention_days: number;
+  last_received_at: string | null;
   last_error: string | null;
+  gmail_verification: { code: string | null; url: string | null; received_at: string } | null;
   pending_count: number;
+}
+
+export type SenderAction = "allow" | "block";
+
+export interface SenderRule {
+  domain: string;
+  action: SenderAction;
+  source: "auto" | "manual";
+  imported_count: number;
+  ignored_count: number;
+  updated_at: string;
 }

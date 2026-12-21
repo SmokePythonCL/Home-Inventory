@@ -1,260 +1,144 @@
-"""Reads purchase emails from one IMAP folder (a Gmail label) into the review inbox.
+"""Receives purchase emails pushed by the Cloudflare Email Worker (mail-worker/).
 
-The mailbox is opened read-only and messages are fetched with BODY.PEEK, so
-nothing is marked as read or moved. Progress is the last seen UID per folder;
-Message-ID dedupes messages seen twice (UIDVALIDITY change, label re-applied).
+The Worker posts each raw message signed with MAIL_WEBHOOK_SECRET. The message is
+stored at once and answered 202; filtering and the AI analysis run afterwards, so
+a slow model never makes the Worker time out and queue a retry. A retry of the same
+message is recognized by its Message-ID and answered 200 without storing it again.
 """
 
 import asyncio
-import email
-import email.policy
-import imaplib
+import hashlib
+import hmac
 import logging
 import sqlite3
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from email.message import EmailMessage
-from email.utils import parsedate_to_datetime
-from html.parser import HTMLParser
-from typing import Callable, Optional
+import time
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
 
 from app.config import get_settings
 from app.database import get_connection
 from app.errors import DomainError
-from app.services import ai, inbox
-from app.services.media import ALLOWED_IMAGE_TYPES
+from app.services import ai, inbox, mail_filter
+from app.services.mail_parse import ParsedMessage, parse_message
 from app.services.stats import inbox_pending_count
 
 logger = logging.getLogger(__name__)
 
-MAX_BODY_CHARS = 30_000
-MAX_FILES_PER_MESSAGE = 3
-MIN_PLAIN_TEXT_CHARS = 200
-_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-
-_sync_lock = asyncio.Lock()
+MAX_RAW_BYTES = 15 * 1024 * 1024
+SIGNATURE_MAX_SKEW_SECONDS = 300
 
 
-@dataclass
-class FetchedMessage:
-    uid: int
-    raw: bytes
+class SignatureError(DomainError):
+    status_code = 401
 
 
-@dataclass
-class ParsedMessage:
-    message_id: str
-    subject: str
-    sender: str
-    received_at: Optional[str]
-    body_text: str
-    files: list[tuple[str, str, bytes]] = field(default_factory=list)  # (filename, mime, data)
-
-
-class _HtmlToText(HTMLParser):
-    _BLOCK_TAGS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "table"}
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.chunks: list[str] = []
-        self._skip = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "head"):
-            self._skip += 1
-        elif tag in self._BLOCK_TAGS:
-            self.chunks.append("\n")
-        elif tag == "td":
-            self.chunks.append(" | ")
-
-    def handle_endtag(self, tag):
-        if tag in ("script", "style", "head") and self._skip:
-            self._skip -= 1
-
-    def handle_data(self, data):
-        if not self._skip:
-            self.chunks.append(data)
-
-    def text(self) -> str:
-        lines = (" ".join(line.split()) for line in "".join(self.chunks).splitlines())
-        return "\n".join(line for line in lines if line)
-
-
-def html_to_text(html: str) -> str:
-    parser = _HtmlToText()
-    parser.feed(html)
-    return parser.text()
-
-
-def parse_message(raw: bytes) -> ParsedMessage:
-    msg = email.message_from_bytes(raw, _class=EmailMessage, policy=email.policy.default)
-    received_at = None
-    if msg["Date"]:
-        try:
-            received_at = parsedate_to_datetime(str(msg["Date"])).astimezone(timezone.utc).isoformat()
-        except (TypeError, ValueError):
-            pass
-
-    plain = msg.get_body(preferencelist=("plain",))
-    html = msg.get_body(preferencelist=("html",))
-    body = plain.get_content() if plain else ""
-    if len(body.strip()) < MIN_PLAIN_TEXT_CHARS and html:
-        body = html_to_text(html.get_content())
-
-    files: list[tuple[str, str, bytes]] = []
-    max_bytes = get_settings().max_attachment_bytes
-    for part in msg.iter_attachments():
-        mime = part.get_content_type()
-        if mime != "application/pdf" and mime not in ALLOWED_IMAGE_TYPES:
-            continue
-        data = part.get_payload(decode=True) or b""
-        if data and len(data) <= max_bytes:
-            files.append((part.get_filename() or "adjunto", mime, data))
-        if len(files) >= MAX_FILES_PER_MESSAGE:
-            break
-
-    message_id = str(msg["Message-ID"] or "").strip()
-    if not message_id:
-        # Without a Message-ID, sender + date + subject is stable enough to dedupe.
-        message_id = f"<generated:{msg['From']}|{msg['Date']}|{msg['Subject']}>"
-    return ParsedMessage(
-        message_id=message_id,
-        subject=str(msg["Subject"] or ""),
-        sender=str(msg["From"] or ""),
-        received_at=received_at,
-        body_text=body.strip()[:MAX_BODY_CHARS],
-        files=files,
-    )
-
-
-def _imap_date(d: date) -> str:
-    return f"{d.day:02d}-{_MONTHS[d.month - 1]}-{d.year}"
-
-
-ImapFactory = Callable[..., imaplib.IMAP4]
-IMAP_TIMEOUT_SECONDS = 60
-
-
-def fetch_new_messages(
-    state: dict, imap_factory: ImapFactory = imaplib.IMAP4_SSL
-) -> tuple[list[FetchedMessage], int]:
-    """Blocking IMAP read. Returns (messages oldest first, UIDVALIDITY)."""
-    settings = get_settings()
-    # Without a timeout a half-open socket (phone switching networks) would hold the sync lock forever.
-    conn = imap_factory(settings.mail_imap_host, settings.mail_imap_port, timeout=IMAP_TIMEOUT_SECONDS)
+def verify_signature(secret: str, timestamp: Optional[str], signature: Optional[str], body: bytes) -> None:
+    """HMAC-SHA256 over "<timestamp>.<body>", hex. Old timestamps are refused to limit replays."""
+    if not timestamp or not signature:
+        raise SignatureError("Falta la firma")
     try:
-        conn.login(settings.mail_imap_user, settings.mail_imap_password)
-        typ, _ = conn.select(f'"{settings.mail_imap_folder}"', readonly=True)
-        if typ != "OK":
-            raise DomainError(f"No existe la carpeta o etiqueta «{settings.mail_imap_folder}»")
-        _, validity_data = conn.response("UIDVALIDITY")
-        uidvalidity = int(validity_data[0]) if validity_data and validity_data[0] else 0
-
-        last_uid = state["last_uid"] if state.get("uidvalidity") == uidvalidity else 0
-        if last_uid:
-            _, data = conn.uid("SEARCH", None, f"UID {last_uid + 1}:*")
-        else:
-            since = date.today() - timedelta(days=settings.mail_initial_days)
-            _, data = conn.uid("SEARCH", None, "SINCE", _imap_date(since))
-        uids = sorted(int(u) for u in (data[0] or b"").split() if int(u) > last_uid)
-        uids = uids[: settings.mail_max_per_sync]
-
-        messages = []
-        for uid in uids:
-            _, fetched = conn.uid("FETCH", str(uid), "(BODY.PEEK[])")
-            raw = next((part[1] for part in fetched if isinstance(part, tuple)), None)
-            if raw:
-                messages.append(FetchedMessage(uid, raw))
-        return messages, uidvalidity
-    finally:
-        try:
-            conn.logout()
-        except (imaplib.IMAP4.error, OSError):
-            pass
+        sent_at = int(timestamp)
+    except ValueError:
+        raise SignatureError("Firma inválida") from None
+    if abs(time.time() - sent_at) > SIGNATURE_MAX_SKEW_SECONDS:
+        raise SignatureError("Firma vencida")
+    expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature.strip().lower()):
+        raise SignatureError("Firma inválida")
 
 
-async def ingest_message(db: sqlite3.Connection, parsed: ParsedMessage) -> Optional[int]:
-    """Stores one message and analyzes it. None if it was already in the inbox."""
-    purchase_id = await asyncio.to_thread(inbox.create_from_message, db, parsed)
-    if purchase_id is not None:
-        await inbox.analyze(db, purchase_id)
-    return purchase_id
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
-def _load_state(db: sqlite3.Connection, folder: str) -> dict:
-    row = db.execute("SELECT * FROM mail_state WHERE folder = ?", (folder,)).fetchone()
-    return dict(row) if row else {"folder": folder, "uidvalidity": None, "last_uid": 0}
-
-
-def _save_state(db: sqlite3.Connection, folder: str, **values) -> None:
-    db.execute("INSERT OR IGNORE INTO mail_state (folder) VALUES (?)", (folder,))
+def _save_state(db: sqlite3.Connection, **values: Any) -> None:
+    db.execute("INSERT OR IGNORE INTO mail_inbox_state (id) VALUES (1)")
     sets = ", ".join(f"{k} = ?" for k in values)
-    db.execute(f"UPDATE mail_state SET {sets} WHERE folder = ?", [*values.values(), folder])
+    db.execute(f"UPDATE mail_inbox_state SET {sets} WHERE id = 1", list(values.values()))
     db.commit()
 
 
-def mail_status(db: sqlite3.Connection) -> dict:
+Received = Literal["created", "duplicate", "verification"]
+
+
+def receive(db: sqlite3.Connection, raw: bytes) -> tuple[Received, Optional[int], ParsedMessage]:
+    """Stores one message. Returns what happened, the purchase id to process (if any) and the parse."""
+    parsed = parse_message(raw)
+    verification = mail_filter.gmail_verification(parsed)
+    if verification is not None:
+        code, url = verification
+        _save_state(
+            db, last_received_at=_now(), gmail_verification_code=code,
+            gmail_verification_url=url, gmail_verification_at=_now(),
+        )
+        return "verification", None, parsed
+    purchase_id = inbox.create_from_message(db, parsed)
+    _save_state(db, last_received_at=_now(), last_error=None)
+    return ("created" if purchase_id is not None else "duplicate"), purchase_id, parsed
+
+
+async def process(purchase_id: int, parsed: ParsedMessage) -> None:
+    """Filter, then AI. Runs after the webhook answered, on its own connection."""
+    db = get_connection()
+    try:
+        decision = mail_filter.decide(db, parsed)
+        if decision.action == "ignore":
+            inbox.mark_ignored(db, purchase_id, decision.reason)
+            return
+        await inbox.analyze(db, purchase_id)
+        status = db.execute("SELECT status FROM inbox_purchases WHERE id = ?", (purchase_id,)).fetchone()["status"]
+        if status == "ignored":
+            # What the AI rejected counts towards auto-blocking that sender; filtered mail does not.
+            mail_filter.record_outcome(db, parsed.original_sender, "ignored")
+            db.commit()
+        else:
+            inbox.ignore_if_same_order(db, purchase_id)
+    except Exception:
+        # The message stays stored as 'error' and can be retried from the inbox.
+        logger.exception("Falló el procesamiento del correo %s", purchase_id)
+        _save_state(db, last_error="Falló el procesamiento de un correo; revisa los logs")
+    finally:
+        db.close()
+
+
+def mail_status(db: sqlite3.Connection) -> dict[str, Any]:
     settings = get_settings()
-    state = _load_state(db, settings.mail_imap_folder)
-    pending = inbox_pending_count(db)
+    state = db.execute("SELECT * FROM mail_inbox_state WHERE id = 1").fetchone()
+    state = dict(state) if state else {}
     return {
         "enabled": settings.mail_enabled,
         "ai_enabled": ai.ai_enabled(),
-        "account": settings.mail_imap_user or None,
-        "folder": settings.mail_imap_folder,
-        "poll_minutes": settings.mail_poll_minutes,
-        "last_sync_at": state.get("last_sync_at"),
+        "address": settings.mail_address or None,
+        "retention_days": settings.mail_retention_days,
+        "last_received_at": state.get("last_received_at"),
         "last_error": state.get("last_error"),
-        "pending_count": pending,
+        "gmail_verification": (
+            {
+                "code": state.get("gmail_verification_code"),
+                "url": state.get("gmail_verification_url"),
+                "received_at": state.get("gmail_verification_at"),
+            }
+            if state.get("gmail_verification_at")
+            else None
+        ),
+        "pending_count": inbox_pending_count(db),
     }
 
 
-async def sync_mailbox(imap_factory: ImapFactory = imaplib.IMAP4_SSL) -> dict:
-    settings = get_settings()
-    if not settings.mail_enabled:
-        raise DomainError("El correo no está configurado (MAIL_IMAP_USER / MAIL_IMAP_PASSWORD)")
-    if _sync_lock.locked():
-        return {"status": "running"}
+def dismiss_verification(db: sqlite3.Connection) -> None:
+    _save_state(db, gmail_verification_code=None, gmail_verification_url=None, gmail_verification_at=None)
 
-    async with _sync_lock:
-        folder = settings.mail_imap_folder
+
+async def retention_loop() -> None:
+    """Daily purge of reviewed mail older than MAIL_RETENTION_DAYS."""
+    while True:
         db = get_connection()
         try:
-            state = _load_state(db, folder)
-            now = datetime.now(timezone.utc).isoformat()
-            try:
-                messages, uidvalidity = await asyncio.to_thread(fetch_new_messages, state, imap_factory)
-            except (imaplib.IMAP4.error, OSError, DomainError) as exc:
-                detail = getattr(exc, "detail", None) or str(exc) or exc.__class__.__name__
-                _save_state(db, folder, last_sync_at=now, last_error=f"IMAP: {detail}")
-                raise DomainError(f"No se pudo leer el correo: {detail}") from exc
-
-            if state.get("uidvalidity") != uidvalidity:
-                _save_state(db, folder, uidvalidity=uidvalidity, last_uid=0)
-
-            created = 0
-            for message in messages:
-                try:
-                    parsed = await asyncio.to_thread(parse_message, message.raw)
-                    if await ingest_message(db, parsed) is not None:
-                        created += 1
-                except Exception:
-                    # One malformed message must not stop the rest; it is logged and skipped.
-                    logger.exception("Falló el procesamiento del correo UID %s", message.uid)
-                _save_state(db, folder, last_uid=message.uid)
-            _save_state(db, folder, last_sync_at=now, last_error=None)
-            return {"status": "ok", "fetched": len(messages), "created": created}
+            removed = inbox.purge_reviewed(db, get_settings().mail_retention_days)
+            if removed:
+                logger.info("Correos procesados borrados por antigüedad: %s", removed)
+        except Exception:
+            logger.exception("Falló la limpieza de correos antiguos")
         finally:
             db.close()
-
-
-async def mail_poll_loop() -> None:
-    settings = get_settings()
-    while True:
-        try:
-            await sync_mailbox()
-        except DomainError as exc:
-            logger.warning("Sincronización de correo: %s", exc.detail)
-        except Exception:
-            logger.exception("Falló la sincronización de correo")
-        await asyncio.sleep(max(1, settings.mail_poll_minutes) * 60)
+        await asyncio.sleep(24 * 3600)

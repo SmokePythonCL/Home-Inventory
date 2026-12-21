@@ -2,7 +2,8 @@
 
 This module owns the inbox tables: it stores a parsed message, runs the AI
 extraction (first time and on retry, from what is stored), and imports lines
-into the inventory. mail_ingest.py only talks IMAP.
+into the inventory. mail_ingest.py receives the messages and mail_filter.py
+decides which ones reach the AI.
 """
 
 import logging
@@ -19,15 +20,17 @@ from app.schemas import (
     PurchaseRefinement,
     RefineRequest,
 )
-from app.services import ai
+from app.services import ai, mail_filter
 from app.services import items as item_service
 from app.services.media import copy_attachment, delete_attachment_file, read_attachment, save_attachment
 from app.services.search import matching_item_ids
 
 if TYPE_CHECKING:
-    from app.services.mail_ingest import ParsedMessage
+    from app.services.mail_parse import ParsedMessage
 
 logger = logging.getLogger(__name__)
+
+NOT_A_PURCHASE = "La IA no lo reconoce como compra"
 
 PURCHASE_PROMPT = """Analiza este correo y decide si confirma una compra o pedido de productos físicos
 (tienda online, retail, ferretería, supermercado, MercadoLibre, etc.) para un inventario del hogar en Chile.
@@ -55,6 +58,10 @@ def _files(db: sqlite3.Connection, purchase_id: int) -> list[sqlite3.Row]:
 def get_purchase(db: sqlite3.Connection, purchase_id: int) -> dict[str, Any]:
     purchase = dict(_purchase_row(db, purchase_id))
     purchase.pop("body_text", None)
+    domain = mail_filter.learnable_domain(purchase.get("original_sender"))
+    rule = db.execute("SELECT action FROM mail_sender_rules WHERE domain = ?", (domain,)).fetchone() if domain else None
+    purchase["sender_domain"] = domain
+    purchase["sender_rule"] = rule["action"] if rule else None
     purchase["lines"] = [
         dict(r)
         for r in db.execute(
@@ -94,10 +101,14 @@ def create_from_message(db: sqlite3.Connection, parsed: "ParsedMessage") -> Opti
         return None
     cur = db.execute(
         """
-        INSERT INTO inbox_purchases (message_id, subject, sender, received_at, body_text, status, error)
-        VALUES (?, ?, ?, ?, ?, 'error', 'Análisis pendiente')
+        INSERT INTO inbox_purchases
+            (message_id, subject, sender, original_sender, received_at, body_text, status, error)
+        VALUES (?, ?, ?, ?, ?, ?, 'error', 'Análisis pendiente')
         """,
-        (parsed.message_id, parsed.subject, parsed.sender, parsed.received_at, parsed.body_text),
+        (
+            parsed.message_id, parsed.subject, parsed.sender, parsed.original_sender,
+            parsed.received_at, parsed.body_text,
+        ),
     )
     purchase_id = cur.lastrowid
     for filename, mime, data in parsed.files:
@@ -120,10 +131,13 @@ def _store_extraction(db: sqlite3.Connection, purchase_id: int, result: Purchase
         """
         UPDATE inbox_purchases
         SET merchant = ?, order_id = ?, purchase_date = ?, currency = ?, total = ?,
-            status = ?, error = NULL, updated_at = CURRENT_TIMESTAMP
+            status = ?, error = NULL, filter_reason = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
         """,
-        (result.merchant, result.order_id, result.purchase_date, result.currency, result.total, status, purchase_id),
+        (
+            result.merchant, result.order_id, result.purchase_date, result.currency, result.total, status,
+            None if status == "pending" else NOT_A_PURCHASE, purchase_id,
+        ),
     )
     db.execute("DELETE FROM inbox_purchase_lines WHERE purchase_id = ?", (purchase_id,))
     if status != "pending":
@@ -168,6 +182,51 @@ async def analyze(db: sqlite3.Connection, purchase_id: int) -> None:
         return
     _store_extraction(db, purchase_id, result)
     db.commit()
+
+
+def mark_ignored(db: sqlite3.Connection, purchase_id: int, reason: Optional[str]) -> None:
+    db.execute(
+        """
+        UPDATE inbox_purchases SET status = 'ignored', error = NULL, filter_reason = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """,
+        (reason, purchase_id),
+    )
+    db.execute("DELETE FROM inbox_purchase_lines WHERE purchase_id = ?", (purchase_id,))
+    db.commit()
+
+
+def ignore_if_same_order(db: sqlite3.Connection, purchase_id: int) -> Optional[int]:
+    """A shipping or delivery notice of an order already in the inbox is not a second purchase."""
+    purchase = _purchase_row(db, purchase_id)
+    if purchase["status"] != "pending" or not purchase["merchant"] or not purchase["order_id"]:
+        return None
+    earlier = db.execute(
+        """
+        SELECT id FROM inbox_purchases
+        WHERE id != ? AND lower(merchant) = lower(?) AND order_id = ? AND status IN ('pending', 'imported')
+        ORDER BY id LIMIT 1
+        """,
+        (purchase_id, purchase["merchant"], purchase["order_id"]),
+    ).fetchone()
+    if not earlier:
+        return None
+    mark_ignored(db, purchase_id, f"Mismo pedido que la compra #{earlier['id']}")
+    return earlier["id"]
+
+
+def purge_reviewed(db: sqlite3.Connection, days: int) -> int:
+    """Deletes reviewed mail (imported, ignored, error) not touched in `days` days. Pending mail is kept."""
+    rows = db.execute(
+        """
+        SELECT id FROM inbox_purchases
+        WHERE status IN ('imported', 'ignored', 'error') AND updated_at < datetime('now', ?)
+        """,
+        (f"-{max(1, days)} days",),
+    ).fetchall()
+    for row in rows:
+        delete_purchase(db, row["id"])
+    return len(rows)
 
 
 def _reanalyzable(db: sqlite3.Connection, purchase_id: int) -> sqlite3.Row:
@@ -243,6 +302,7 @@ def import_purchase(
     }
     receipts = _files(db, purchase_id) if body.attach_receipt else []
     copied: list[str] = []
+    stocked = False
 
     try:
         for decision in body.lines:
@@ -257,6 +317,7 @@ def import_purchase(
             )
             if claimed.rowcount == 0 or decision.action == "discard":
                 continue
+            stocked = True
 
             quantity = decision.quantity or line["quantity"]
             if decision.action == "add":
@@ -303,6 +364,8 @@ def import_purchase(
                 "UPDATE inbox_purchases SET status = 'imported', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (purchase_id,),
             )
+        if stocked:
+            mail_filter.record_outcome(db, purchase["original_sender"], "imported")
         db.commit()
     except Exception:
         db.rollback()
@@ -313,12 +376,16 @@ def import_purchase(
 
 
 def ignore_purchase(db: sqlite3.Connection, purchase_id: int) -> dict[str, Any]:
-    if _purchase_row(db, purchase_id)["status"] == "imported":
+    purchase = _purchase_row(db, purchase_id)
+    if purchase["status"] == "imported":
         raise ValidationError("Esta compra ya fue importada")
     db.execute(
-        "UPDATE inbox_purchases SET status = 'ignored', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE inbox_purchases SET status = 'ignored', filter_reason = 'Ignorada a mano', "
+        "updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (purchase_id,),
     )
+    if purchase["status"] != "ignored":
+        mail_filter.record_outcome(db, purchase["original_sender"], "ignored")
     db.commit()
     return get_purchase(db, purchase_id)
 

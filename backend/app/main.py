@@ -14,7 +14,7 @@ from app.database import init_db
 from app.errors import DomainError
 from app.routers import ai, auth, images, import_export, inbox, mcp, oauth, items, loans, locations, search, stats, tags
 from app.services.backup import maybe_run_weekly_backup
-from app.services.mail_ingest import mail_poll_loop
+from app.services.mail_ingest import retention_loop
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -41,9 +41,7 @@ async def lifespan(_: FastAPI):
         maybe_run_weekly_backup()
     except Exception:
         logger.exception("Falló el respaldo semanal")
-    tasks = [asyncio.create_task(_weekly_backup_loop())]
-    if cfg.mail_enabled:
-        tasks.append(asyncio.create_task(mail_poll_loop()))
+    tasks = [asyncio.create_task(_weekly_backup_loop()), asyncio.create_task(retention_loop())]
     try:
         yield
     finally:
