@@ -4,6 +4,28 @@ Aplicación web progresiva (**PWA móvil-first**) autoalojada en Docker (`linux/
 
 > 📖 **Documentación completa de funcionamiento y operación**: [docs/OPERACION.md](docs/OPERACION.md)
 
+## Capturas de pantalla
+
+### Inventario principal
+
+![Inventario principal](docs/screenshots/inventory.png)
+
+### Vistas clave
+
+| Detalle de ítem | Ubicaciones jerárquicas |
+| :---: | :---: |
+| ![Detalle de ítem](docs/screenshots/item-detail.png) | ![Ubicaciones jerárquicas](docs/screenshots/locations.png) |
+
+| Etiqueta QR / NFC de ubicación | Compras por correo |
+| :---: | :---: |
+| ![Etiqueta QR de ubicación](docs/screenshots/location-qr.png) | ![Compras por correo](docs/screenshots/inbox.png) |
+
+### Vista móvil (PWA)
+
+<p align="center">
+  <img src="docs/screenshots/mobile-add-item.png" alt="Agregar ítem en vista móvil PWA" width="320" />
+</p>
+
 ## Características principales
 
 - **Ubicaciones jerárquicas + NFC / QR**: Árbol ilimitado (`Habitación → Mueble → Caja`) con código corto `/l/{short_code}` para grabar en tags NFC (Web NFC en Chrome Android), imprimir códigos QR y escanearlos desde la cámara.
