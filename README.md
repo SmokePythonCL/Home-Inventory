@@ -83,7 +83,8 @@ cd backend
 | `APP_NAME` | Título de la aplicación | `Inventario del Hogar` |
 | `DATA_DIR` | Ruta de datos persistentes | `/data` |
 | `PORT` | Puerto HTTP del servicio | `8081` |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | IA para fichas y correos | *(vacío)* / `gemini-3.8-flash` |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | IA para fichas y correos; el modelo se puede cambiar en Ajustes | *(vacío)* / `gemini-3.8-flash` |
+| `GEMINI_FALLBACK_MODEL` | Modelo que se intenta si el principal falla | `gemini-3.5-flash-lite` |
 | `AI_PROVIDER` | `auto`, `gemini` o `local` | `auto` |
 | `LOCAL_VLM_BASE_URL` | Endpoint OpenAI-compatible opcional (respaldo de Gemini) | *(vacío)* |
 | `MAIL_WEBHOOK_SECRET` | Secreto compartido con el Worker de correo (`mail-worker/`) | *(vacío)* |

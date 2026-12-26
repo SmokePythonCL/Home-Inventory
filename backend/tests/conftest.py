@@ -14,6 +14,7 @@ import bcrypt  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.database import init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import ai  # noqa: E402
 from app.ratelimit import ai_request_limiter, confirm_limiter, login_limiter, totp_limiter  # noqa: E402
 
 
@@ -29,6 +30,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     get_settings.cache_clear()
     for limiter in (login_limiter, confirm_limiter, totp_limiter, ai_request_limiter):
         limiter.reset()
+    ai._outages.clear()
     init_db()
     with TestClient(app) as c:
         yield c

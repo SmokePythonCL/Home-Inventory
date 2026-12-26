@@ -361,6 +361,18 @@ def _migration_login_hardening(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_app_settings(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        );
+        """
+    )
+
+
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
 # executescript() commits as it goes, so every migration must be safe to run again after a crash.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
@@ -369,6 +381,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_oauth,
     _migration_mail_webhook,
     _migration_login_hardening,
+    _migration_app_settings,
 ]
 
 

@@ -130,6 +130,7 @@ export interface StatsResponse {
     age_days: number | null;
   };
   ai_enabled: boolean;
+  ai_auto_capture: boolean;
   inbox_pending_count: number;
 }
 
@@ -151,8 +152,7 @@ export interface ItemSuggestion {
   confidence: number | null;
 }
 
-export interface AiCaptureResponse {
-  provider: string;
+export interface AiMatches {
   suggestion: ItemSuggestion;
   tag_ids: number[];
   barcode_matches: Item[];
@@ -166,12 +166,36 @@ export interface AiCaptureResponse {
   }>;
 }
 
+export interface AiCapturedItem extends AiMatches {
+  /** Which of the files sent shows the object best. */
+  photo_index: number;
+  /** data: URL cut from the photo; null means use the whole photo. */
+  photo: string | null;
+}
+
+export interface AiCaptureResponse {
+  provider: string;
+  items: AiCapturedItem[];
+}
+
+export interface AiSettingsResponse {
+  enabled: boolean;
+  models: Array<{ id: string; label: string }>;
+  /** Why the list is empty, when it could not be fetched. */
+  models_error: string | null;
+  /** null = the server's default. */
+  model: string | null;
+  default_model: string | null;
+  auto_capture: boolean;
+}
+
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
 }
 
-export interface AiRefineResponse extends AiCaptureResponse {
+export interface AiRefineResponse extends AiMatches {
+  provider: string;
   reply: string;
 }
 

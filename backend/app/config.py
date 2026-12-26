@@ -54,6 +54,8 @@ class Settings:
         self.ai_provider: str = os.environ.get("AI_PROVIDER", "auto").strip().lower() or "auto"
         self.gemini_api_key: str = os.environ.get("GEMINI_API_KEY", "").strip()
         self.gemini_model: str = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
+        # Tried when the model in use fails (saturated, retired). Empty = none.
+        self.gemini_fallback_model: str = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
         self.gemini_thinking_level: str = os.environ.get("GEMINI_THINKING_LEVEL", "low").strip()
         self.ai_timeout_seconds: float = float(os.environ.get("AI_TIMEOUT_SECONDS", "45"))
         # Purchases from email: a Cloudflare Email Worker posts each message, signed with this secret.

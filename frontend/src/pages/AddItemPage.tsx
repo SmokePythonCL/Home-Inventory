@@ -1,4 +1,4 @@
-import { FormEvent, lazy, Suspense, useEffect, useState } from "react";
+import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Barcode,
@@ -15,8 +15,10 @@ import {
   Zap,
 } from "lucide-react";
 import { AiRefineChat } from "../components/AiRefineChat";
+import { MultiItemReview } from "../components/MultiItemReview";
 import { PhotoPicker } from "../components/PhotoPicker";
 import {
+  AiCapturedItem,
   AiCaptureResponse,
   AiRefineResponse,
   ChatTurn,
@@ -81,8 +83,14 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   const [extraFiles, setExtraFiles] = useState<File[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiFilled, setAiFilled] = useState<string[]>([]);
-  const [aiSimilar, setAiSimilar] = useState<AiCaptureResponse["similar_items"]>([]);
-  const [burstAutoAi, setBurstAutoAi] = useState(false);
+  const [aiSimilar, setAiSimilar] = useState<AiCapturedItem["similar_items"]>([]);
+  const [aiAuto, setAiAuto] = useState(false);
+  // Bumped by every capture and photo change, so a late reply for an old photo is dropped.
+  const aiRequest = useRef(0);
+  // Undoes what the last capture wrote, field by field, unless the user edited it since.
+  const undoAiFill = useRef<Array<() => void>>([]);
+  // Several objects in the photo: they are reviewed apart from the form.
+  const [detected, setDetected] = useState<{ items: AiCapturedItem[]; files: File[] } | null>(null);
   // Set after a capture; the chat that refines it remounts with a new capture.
   const [aiCaptureId, setAiCaptureId] = useState(0);
 
@@ -101,38 +109,69 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
     apiFetch<LocationNode[]>("/api/locations").then(setLocations).catch(() => {});
     apiFetch<Tag[]>("/api/tags").then(setTags).catch(() => {});
     apiFetch<StatsResponse>("/api/stats")
-      .then((st) => setAiEnabled(st.ai_enabled))
+      .then((st) => {
+        setAiEnabled(st.ai_enabled);
+        setAiAuto(st.ai_enabled && st.ai_auto_capture);
+      })
       .catch(() => {});
   }, []);
 
-  const resetAi = () => {
-    setExtraFiles([]);
+  // After the render that cleared the previous photo's data, so the capture sees a clean form.
+  useEffect(() => {
+    if (photoFile && aiAuto) void runAiCapture([photoFile, ...extraFiles]);
+    // Only a new photo starts it; adding a label later is analyzed with the button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [photoFile]);
+
+  const forgetCapture = () => {
+    undoAiFill.current = [];
     setAiFilled([]);
     setAiSimilar([]);
     setAiCaptureId(0);
+  };
+
+  const resetAi = () => {
+    forgetCapture();
+    setExtraFiles([]);
   };
 
   const handlePhotoChange = (file: File | null) => {
     setPhotoFile(file);
     if (photoPreview) URL.revokeObjectURL(photoPreview);
     setPhotoPreview(file ? URL.createObjectURL(file) : null);
-    if (file && burstMode && burstAutoAi) {
-      void runAiCapture([file]);
-    }
+    aiRequest.current += 1;
+    setAiLoading(false);
+    undoAiFill.current.forEach((undo) => undo());
+    forgetCapture();
+    setBarcodeMatch(null);
+    setStatusMsg(null);
   };
 
-  const runAiCapture = async (files: File[]) => {
+  const runAiCapture = async (files: File[], single = false) => {
     if (files.length === 0) return;
+    const request = ++aiRequest.current;
     setAiLoading(true);
     setError(null);
     try {
       const fd = new FormData();
       files.forEach((f) => fd.append("files", f));
       if (name.trim()) fd.append("hint", name.trim());
-      const res = await apiFetch<AiCaptureResponse>("/api/ai/capture", {
+      if (single) fd.append("single", "true");
+      const { provider, items } = await apiFetch<AiCaptureResponse>("/api/ai/capture", {
         method: "POST",
         body: fd,
       });
+      if (request !== aiRequest.current) return;
+      if (items.length === 0) {
+        setStatusMsg("La IA no encontró objetos en la foto. Prueba con otra o llena la ficha a mano.");
+        return;
+      }
+      if (items.length > 1) {
+        setStatusMsg(null);
+        setDetected({ items, files });
+        return;
+      }
+      const res = items[0];
       const sug = res.suggestion;
       const filled: string[] = [];
       // Only empty fields are filled: what the user typed wins, including what they typed
@@ -144,7 +183,9 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         set: (update: (prev: string) => string) => void
       ) => {
         if (!current.trim() && value !== null && value !== undefined && String(value).trim()) {
-          set((prev) => (prev.trim() ? prev : String(value)));
+          const written = String(value);
+          set((prev) => (prev.trim() ? prev : written));
+          undoAiFill.current.push(() => set((prev) => (prev === written ? "" : prev)));
           filled.push(label);
         }
       };
@@ -162,11 +203,15 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         filled.push("tipo");
       }
       if (sug.unit && unit === "unid" && sug.unit !== "unid") {
-        setUnit(sug.unit);
+        const written = sug.unit;
+        setUnit(written);
+        undoAiFill.current.push(() => setUnit((prev) => (prev === written ? "unid" : prev)));
         filled.push("unidad");
       }
       if (sug.quantity && quantity === "1" && sug.quantity !== 1) {
-        setQuantity(String(sug.quantity));
+        const written = String(sug.quantity);
+        setQuantity(written);
+        undoAiFill.current.push(() => setQuantity((prev) => (prev === written ? "1" : prev)));
         filled.push("cantidad");
       }
       if (sug.condition && sug.condition !== condition) {
@@ -174,7 +219,9 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         filled.push("estado");
       }
       if (res.tag_ids.length > 0) {
-        setSelectedTags((prev) => Array.from(new Set([...prev, ...res.tag_ids])));
+        const added = res.tag_ids.filter((id) => !selectedTags.includes(id));
+        setSelectedTags((prev) => Array.from(new Set([...prev, ...added])));
+        undoAiFill.current.push(() => setSelectedTags((prev) => prev.filter((id) => !added.includes(id))));
         filled.push("etiquetas");
       }
       setAiFilled(filled);
@@ -185,13 +232,31 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
       }
       setStatusMsg(
         filled.length > 0
-          ? `IA (${res.provider}) rellenó: ${filled.join(", ")}. Revisa antes de guardar.`
+          ? `IA (${provider}) rellenó: ${filled.join(", ")}. Revisa antes de guardar.`
           : "La IA no encontró datos nuevos en la foto."
       );
     } catch (err) {
+      if (request !== aiRequest.current) return;
       setError(err instanceof ApiError ? err.message : "No se pudo analizar la foto");
     } finally {
-      setAiLoading(false);
+      if (request === aiRequest.current) setAiLoading(false);
+    }
+  };
+
+  const leaveReview = () => {
+    setDetected(null);
+    resetAi();
+    handlePhotoChange(null);
+  };
+
+  const handleManySaved = (count: number) => {
+    onStatsChange?.();
+    leaveReview();
+    if (burstMode) {
+      setBurstCount((c) => c + count);
+      setStatusMsg(`${count} ítems listos. Toma la siguiente foto.`);
+    } else {
+      navigate(locationId ? `/locations/${locationId}` : "/");
     }
   };
 
@@ -490,8 +555,30 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         </div>
       )}
 
+      {detected && (
+        <MultiItemReview
+          items={detected.items}
+          files={detected.files}
+          tags={tags}
+          locations={locations}
+          defaultLocationId={locationId}
+          onSaved={handleManySaved}
+          onSingle={() => {
+            const { files } = detected;
+            setDetected(null);
+            void runAiCapture(files, true);
+          }}
+          onCancel={() => {
+            onStatsChange?.();
+            leaveReview();
+          }}
+        />
+      )}
+
+      {/* Hidden, not unmounted: "Es un solo objeto" comes back to it. */}
       <form
         onSubmit={handleSubmit}
+        hidden={detected !== null}
         className="bg-white dark:bg-[#1C2024] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-4"
       >
         {/* Type selector */}
@@ -673,18 +760,10 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                     placeholder="Ej.: la marca es Makita"
                   />
                 )}
-                {burstMode && (
-                  <label className="flex items-center gap-2 text-xs text-slate-500">
-                    <input
-                      type="checkbox"
-                      checked={burstAutoAi}
-                      onChange={(e) => setBurstAutoAi(e.target.checked)}
-                    />
-                    Rellenar con IA al tomar cada foto
-                  </label>
-                )}
                 {!photoFile && (
-                  <p className="text-[11px] text-slate-500">Toma una foto para usar la IA.</p>
+                  <p className="text-[11px] text-slate-500">{aiAuto
+                      ? "La foto se analiza sola. Puede tener uno o varios objetos."
+                      : "Toma una foto para usar la IA. Puede tener uno o varios objetos."}</p>
                 )}
               </div>
             )}

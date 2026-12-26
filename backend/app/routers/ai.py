@@ -1,111 +1,42 @@
-import asyncio
 import sqlite3
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-
 from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
-from app.auth import ai_user
+from app.auth import ai_user, require_admin
 from app.config import get_settings
 from app.database import get_db
-from app.errors import ValidationError
-from app.schemas import ChatTurn, ItemRefinement, ItemSuggestion, RefineRequest
-from app.services import ai
-from app.services.barcode import lookup_barcode_external
-from app.services.items import find_by_barcode
-from app.services.media import is_pdf, to_webp_bytes
-from app.services.search import matching_item_ids, normalize
+from app.errors import UnavailableError, ValidationError
+from app.schemas import AiSettingsUpdate, ChatTurn, ItemRefinement, ItemSuggestion, RefineRequest
+from app.services import ai, ai_models, app_settings
+from app.services import capture as capture_service
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
-MAX_FILES = 4
-# Labels and serial plates need more pixels than the 1200 px stored photo.
-CAPTURE_MAX_DIM = 1600
 
-CAPTURE_PROMPT = """Eres el asistente de un inventario del hogar en Chile (herramientas, equipos y consumibles).
-Las imágenes muestran UN producto: puede venir una foto general, su etiqueta o placa, y su boleta.
-Rellena la ficha solo con lo que se ve o se deduce con seguridad; deja en null lo que no sepas.
-- name: nombre genérico en español y sin la marca ("Taladro percutor", no "Bosch GSB 13 RE").
-- brand y model: tal como aparecen impresos.
-- serial_number y barcode: solo si los dígitos se leen completos.
-- Fechas en formato YYYY-MM-DD; precios en pesos chilenos sin separadores.
-- confidence: tu confianza global entre 0 y 1."""
-
-
-def _match_tags(db: sqlite3.Connection, names: list[str]) -> list[int]:
-    wanted = {normalize(n.strip()) for n in names if n.strip()}
-    if not wanted:
-        return []
-    return [r["id"] for r in db.execute("SELECT id, name FROM tags") if normalize(r["name"]) in wanted]
-
-
-async def _read_capture_files(files: list[UploadFile]) -> list[ai.Blob]:
-    max_bytes = get_settings().max_attachment_bytes
-    blobs = []
-    for f in files:
-        raw = await f.read()
-        if not raw:
-            continue
-        if len(raw) > max_bytes:
-            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Un archivo supera el límite de 15 MB")
-        if is_pdf(raw, f.content_type or "", f.filename or ""):
-            blobs.append(ai.Blob("application/pdf", raw))
-        else:
-            # Pillow off the event loop: large photos take seconds on the phone's CPU.
-            webp = await asyncio.to_thread(to_webp_bytes, raw, CAPTURE_MAX_DIM)
-            blobs.append(ai.Blob("image/webp", webp))
-    return blobs
+async def _read(files: list[UploadFile]) -> list[capture_service.CaptureFile]:
+    if len(files) > capture_service.MAX_FILES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Envía como máximo {capture_service.MAX_FILES} archivos")
+    return [
+        capture_service.CaptureFile(await f.read(), f.content_type or "", f.filename or "") for f in files
+    ]
 
 
 @router.post("/capture")
-async def capture_item(
+async def capture_items(
     files: list[UploadFile] = File(...),
     hint: Optional[str] = Form(default=None, max_length=500),
+    single: bool = Form(default=False),
     _: dict[str, Any] = Depends(ai_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    """Reads 1-4 photos (product, label, receipt) and returns a suggested item. Creates nothing."""
-    if not 1 <= len(files) <= MAX_FILES:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Envía entre 1 y {MAX_FILES} archivos")
-    blobs = await _read_capture_files(files)
-    if not blobs:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Los archivos están vacíos")
+    """Reads 1-4 photos and returns a suggested item per object found. Creates nothing.
 
-    text = f"Pista del usuario: {hint.strip()}" if hint and hint.strip() else None
-    suggestion, provider = await ai.extract(CAPTURE_PROMPT, ItemSuggestion, text=text, files=blobs)
-    return {"provider": provider, **await _with_matches(db, suggestion)}
-
-
-async def _with_matches(db: sqlite3.Connection, suggestion: ItemSuggestion) -> dict[str, Any]:
-    """Adds known tags, items with the same barcode and similar names to a suggestion."""
-    barcode_matches: list[dict[str, Any]] = []
-    if suggestion.barcode:
-        barcode_matches = find_by_barcode(db, suggestion.barcode)
-        if not barcode_matches and not (suggestion.name and suggestion.brand):
-            external = await lookup_barcode_external(suggestion.barcode)
-            if external:
-                suggestion.name = suggestion.name or external.get("name") or None
-                suggestion.brand = suggestion.brand or external.get("brand")
-
-    # Possible duplicates by name, so the user can add stock instead of a new item.
-    similar_ids: list[int] = []
-    if suggestion.name:
-        query = " ".join(filter(None, (suggestion.name, suggestion.brand)))
-        known = {i["id"] for i in barcode_matches}
-        similar_ids = [i for i in matching_item_ids(db, query, limit=3) if i not in known]
-    similar = []
-    if similar_ids:
-        ph = ",".join("?" for _ in similar_ids)
-        similar = [dict(r) for r in db.execute(f"SELECT id, name, brand, model, quantity, unit FROM items WHERE id IN ({ph})", similar_ids)]
-
-    return {
-        "suggestion": suggestion.model_dump(),
-        "tag_ids": _match_tags(db, suggestion.suggested_tags),
-        "barcode_matches": barcode_matches,
-        "similar_items": similar,
-    }
+    single=true: the user says everything shown is one product.
+    """
+    return await capture_service.capture(db, await _read(files), hint, single)
 
 
 @router.post("/refine")
@@ -121,17 +52,58 @@ async def refine_item(
 
     The photos are sent again on every turn so the model can re-read a label when asked to.
     """
-    if len(files) > MAX_FILES:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Envía como máximo {MAX_FILES} archivos")
+    captured = await _read(files)
     try:
         current = ItemSuggestion.model_validate_json(suggestion)
         request = RefineRequest(message=message, history=TypeAdapter(list[ChatTurn]).validate_json(history))
     except PydanticValidationError as exc:
         raise ValidationError("La ficha o la conversación enviadas no son válidas") from exc
-    blobs = await _read_capture_files(files)
+    blobs = await capture_service.to_blobs([f for f in captured if f.data])
 
     text = ai.refine_text(current, [(t.role, t.content) for t in request.history], request.message.strip())
     result, provider = await ai.extract(
-        CAPTURE_PROMPT + ai.REFINE_INSTRUCTIONS, ItemRefinement, text=text, files=blobs
+        capture_service.REFINE_PROMPT + ai.REFINE_INSTRUCTIONS, ItemRefinement, text=text, files=blobs
     )
-    return {"provider": provider, "reply": result.reply, **await _with_matches(db, result.suggestion)}
+    return {
+        "provider": provider,
+        "reply": result.reply,
+        **await capture_service.with_matches(db, result.suggestion),
+    }
+
+
+@router.get("/settings")
+async def get_ai_settings(
+    _: dict[str, Any] = Depends(require_admin), db: sqlite3.Connection = Depends(get_db)
+) -> dict[str, Any]:
+    preferences = app_settings.ai_preferences(db)
+    try:
+        models, models_error = await ai_models.available_models(), None
+    except UnavailableError as exc:
+        # Google being down must not hide the rest of the settings.
+        models, models_error = [], exc.detail
+    return {
+        "enabled": ai.ai_enabled(),
+        "models": models,
+        "models_error": models_error,
+        "model": preferences.model,
+        "default_model": get_settings().gemini_model if get_settings().gemini_api_key else None,
+        "auto_capture": preferences.auto_capture,
+    }
+
+
+@router.put("/settings")
+async def update_ai_settings(
+    body: AiSettingsUpdate,
+    _: dict[str, Any] = Depends(require_admin),
+    __: dict[str, Any] = Depends(ai_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    """Only the fields sent change. A new model is tried first and saved only if it works."""
+    test = None
+    if "model" in body.model_fields_set:
+        test = await ai_models.test_model(body.model)
+        app_settings.save_ai_model(db, body.model)
+    if body.auto_capture is not None:
+        app_settings.save_ai_auto_capture(db, body.auto_capture)
+    preferences = app_settings.ai_preferences(db)
+    return {"model": preferences.model, "auto_capture": preferences.auto_capture, "test": test}

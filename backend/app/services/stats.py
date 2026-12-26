@@ -3,6 +3,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.services.ai import ai_enabled
+from app.services.app_settings import ai_preferences
 from app.services.backup import get_backup_info
 
 
@@ -55,5 +56,6 @@ def compute_stats(db: sqlite3.Connection) -> dict[str, Any]:
         "expiring_warranties": expiring_warranties,
         "backup": get_backup_info(),
         "ai_enabled": ai_enabled(),
+        "ai_auto_capture": ai_preferences(db).auto_capture,
         "inbox_pending_count": inbox_pending_count(db),
     }
