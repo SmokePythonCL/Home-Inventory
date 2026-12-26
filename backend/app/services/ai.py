@@ -239,6 +239,10 @@ def ai_enabled() -> bool:
     return bool(configured_providers())
 
 
+def forget_outage(name: str) -> None:
+    _outages.pop(name, None)
+
+
 async def extract(
     prompt: str,
     schema: type[T],
@@ -263,7 +267,7 @@ async def extract(
         attempt = min(timeout or get_settings().ai_timeout_seconds, remaining)
         try:
             result = await provider.extract(prompt, text, files or [], schema, attempt)
-            _outages.pop(provider.name, None)
+            forget_outage(provider.name)
             return result, provider.name
         except ProviderError as exc:
             logger.warning("Proveedor de IA %s falló: %s", provider.name, exc)

@@ -9,6 +9,7 @@ from PIL import Image
 
 from app.config import get_settings
 from app.services import ai, ai_models
+from app.services.capture import crop_area, crop_photo
 from tests.helpers import create_member_and_login, setup_admin
 
 
@@ -222,6 +223,7 @@ def test_each_object_gets_its_own_crop(client: TestClient, monkeypatch, mock_htt
         {"name": "Alicate", "quantity": 2, "box_2d": [100, 600, 900, 950.5]},
         {"name": "Sin caja"},
         {"name": "Caja absurda", "box_2d": [500, 500, 505, 505]},
+        {"name": "Caja infinita", "box_2d": [0, 0, float("inf"), float("nan")]},
         {"name": "Índice inexistente", "photo_index": 7, "box_2d": [0, 0, 900, 900]},
     ])
     left, right, *rest = items
@@ -230,7 +232,7 @@ def test_each_object_gets_its_own_crop(client: TestClient, monkeypatch, mock_htt
     assert abs(_decode(left["photo"]).width - 392) <= 2
     assert [r["id"] for r in right["similar_items"]] == [existing["id"]]
     assert right["suggestion"]["quantity"] == 2
-    assert [i["photo"] for i in rest] == [None, None, None]  # these use the whole photo
+    assert [i["photo"] for i in rest] == [None] * 4  # these use the whole photo
     assert rest[-1]["photo_index"] == 0
 
 
@@ -257,6 +259,23 @@ def test_objects_in_different_photos(client: TestClient, monkeypatch, mock_http)
     )
     assert [_is_red(_decode(i["photo"])) for i in items] == [True, False]
     assert [i["photo_index"] for i in items] == [0, 1]
+
+
+def test_an_item_read_from_the_receipt_shows_the_photo(client: TestClient, monkeypatch, mock_http):
+    _configure(monkeypatch, gemini=True, local=False)
+    setup_admin(client)
+    reply = {"items": [{"name": "Pala", "photo_index": 1, "box_2d": [0, 0, 500, 500]}, {"name": "Rastrillo"}]}
+    mock_http["handler"] = lambda req: httpx.Response(200, json=_gemini_reply(reply))
+    files = [("files", ("a.jpg", _photo(), "image/jpeg")), ("files", ("boleta.pdf", b"%PDF-1.4 x", "application/pdf"))]
+    items = client.post("/api/ai/capture", files=files).json()["items"]
+    assert [(i["photo_index"], i["photo"]) for i in items] == [(0, None), (0, None)]
+
+
+def test_crops_of_tiny_and_transparent_photos(client: TestClient, monkeypatch, mock_http):
+    assert crop_area([0, 0, 40, 40], 10, 10) is None
+    buf = io.BytesIO()
+    Image.new("RGBA", (400, 400), (0, 200, 0, 128)).save(buf, format="PNG")
+    assert _decode(crop_photo(buf.getvalue(), [[0, 0, 500, 500]])[0]).size == (212, 212)
 
 
 def test_no_objects_single_and_too_many(client: TestClient, monkeypatch, mock_http):

@@ -19,8 +19,10 @@ router = APIRouter(prefix="/api/ai", tags=["ai"])
 async def _read(files: list[UploadFile]) -> list[capture_service.CaptureFile]:
     if len(files) > capture_service.MAX_FILES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Envía como máximo {capture_service.MAX_FILES} archivos")
+    # One byte over the limit is enough for the service to refuse the file.
+    limit = get_settings().max_attachment_bytes + 1
     return [
-        capture_service.CaptureFile(await f.read(), f.content_type or "", f.filename or "") for f in files
+        capture_service.CaptureFile(await f.read(limit), f.content_type or "", f.filename or "") for f in files
     ]
 
 
@@ -86,7 +88,7 @@ async def get_ai_settings(
         "models": models,
         "models_error": models_error,
         "model": preferences.model,
-        "default_model": get_settings().gemini_model if get_settings().gemini_api_key else None,
+        "default_model": default.name if (default := ai.provider_for(None)) else None,
         "auto_capture": preferences.auto_capture,
     }
 

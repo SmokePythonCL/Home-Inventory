@@ -7,7 +7,7 @@ import { apiFetch, ApiError } from "../utils/api";
 export function AiSettings() {
   const [settings, setSettings] = useState<AiSettingsResponse | null>(null);
   const [choice, setChoice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"model" | "auto" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -22,7 +22,7 @@ export function AiSettings() {
   }, []);
 
   const save = async (body: { model: string | null } | { auto_capture: boolean }) => {
-    setBusy(true);
+    setBusy("model" in body ? "model" : "auto");
     setError(null);
     setNotice(null);
     try {
@@ -36,7 +36,7 @@ export function AiSettings() {
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "No se pudo guardar");
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -58,13 +58,14 @@ export function AiSettings() {
         </p>
       </div>
 
+      {!settings && !error && <p className="text-xs text-slate-500">Consultando los modelos disponibles...</p>}
       {settings && !unconfigured && (
         <>
           <div className="flex flex-col sm:flex-row gap-2">
             <select
               value={choice}
               onChange={(e) => setChoice(e.target.value)}
-              disabled={busy}
+              disabled={busy !== null}
               aria-label="Modelo de IA"
               className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-sm"
             >
@@ -80,18 +81,18 @@ export function AiSettings() {
             </select>
             <button
               type="button"
-              disabled={busy || choice === (settings.model ?? "")}
+              disabled={busy !== null || choice === (settings.model ?? "")}
               onClick={() => save({ model: choice || null })}
               className="px-3 py-2 rounded-xl bg-[#7C3AED] text-white text-xs font-semibold disabled:opacity-50"
             >
-              {busy ? "Probando..." : "Probar y guardar"}
+              {busy === "model" ? "Probando..." : "Probar y guardar"}
             </button>
           </div>
           <label className="flex items-start gap-2 text-xs">
             <input
               type="checkbox"
               checked={settings.auto_capture}
-              disabled={busy}
+              disabled={busy !== null}
               onChange={(e) => save({ auto_capture: e.target.checked })}
               className="mt-0.5"
             />
@@ -109,7 +110,7 @@ export function AiSettings() {
           {error}
         </div>
       )}
-      {notice && <div className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</div>}
+      {notice && <div role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</div>}
     </div>
   );
 }

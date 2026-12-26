@@ -83,4 +83,5 @@ async def test_model(model_id: Optional[str]) -> dict[str, Any]:
         )
     except ai.ProviderError as exc:
         raise ValidationError(f"No se guardó: {provider.name} no pasó la prueba. Motivo: {exc}.") from exc
+    ai.forget_outage(provider.name)
     return {"model": provider.name, "seconds": round(time.monotonic() - started, 1)}
