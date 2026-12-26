@@ -32,7 +32,7 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         request_headers = dict(scope["headers"])
-        forwarded_proto = request_headers.get(b"x-forwarded-proto", b"").decode("latin-1").split(",")[0].strip()
+        forwarded_proto = request_headers.get(b"x-forwarded-proto", b"").decode("latin-1").split(",")[0].strip().lower()
         https = scope.get("scheme") == "https" or forwarded_proto == "https"
 
         async def send_with_headers(message: Message) -> None:

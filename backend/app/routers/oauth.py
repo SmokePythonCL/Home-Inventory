@@ -169,6 +169,7 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
   button {{ flex: 1; padding: 11px; border-radius: 10px; border: 1px solid #cbd5e1; font-size: 14px; font-weight: 600; cursor: pointer; background: transparent; color: inherit; }}
   button.primary {{ background: #D97706; border-color: #D97706; color: #fff; }}
   .error {{ background: #fef2f2; color: #b91c1c; padding: 8px 12px; border-radius: 10px; font-size: 13px; }}
+  a {{ color: inherit; }}
   code {{ word-break: break-all; font-size: 12px; }}
   .scope {{ display: flex; gap: 8px; align-items: flex-start; margin: 8px 0; }}
   /* Last, so it overrides the light rules above. */
@@ -210,12 +211,12 @@ def _redirect_with(redirect_uri: str, **query: str) -> RedirectResponse:
 def _login_form(request: Request, params: dict[str, str], client_name: str, error: str = "") -> HTMLResponse:
     site_key = turnstile.site_key_for(request)
     captcha = (
-        f'<div class="cf-turnstile" data-sitekey="{escape(site_key)}" data-action="{turnstile.ACTION}" data-language="es"></div>'
+        f'<div class="cf-turnstile" data-sitekey="{escape(site_key)}" data-action="{turnstile.ACTION}" data-language="es" data-size="flexible"></div>'
         f'<script src="{TURNSTILE_ORIGIN}/turnstile/v0/api.js" async defer></script>'
         if site_key
         else ""
     )
-    err = f'<p class="error">{escape(error)}</p>' if error else ""
+    err = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
     return _page(
         "Iniciar sesión",
         f"""<h1>Inventario del Hogar</h1>
@@ -231,16 +232,17 @@ def _login_form(request: Request, params: dict[str, str], client_name: str, erro
 
 
 def _totp_form(params: dict[str, str], challenge: str, error: str = "") -> HTMLResponse:
-    err = f'<p class="error">{escape(error)}</p>' if error else ""
+    err = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
     return _page(
         "Verificación en dos pasos",
         f"""<h1>Verificación en dos pasos</h1>
 <p class="muted">Escribe el código de tu app de autenticación o uno de recuperación.</p>{err}
 <form method="post" action="/oauth/authorize">{_hidden(params)}
 <input type="hidden" name="step" value="totp"><input type="hidden" name="challenge" value="{escape(challenge)}">
-<label>Código<input type="text" name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
+<label>Código<input type="text" name="code" autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="20" required autofocus></label>
 <div class="row"><button class="primary" type="submit">Verificar</button></div>
-</form>""",
+</form>
+<p class="muted"><a href="/oauth/authorize?{escape(urlencode({"response_type": "code", **params}))}">Usar otra cuenta</a></p>""",
         401 if error else 200,
     )
 

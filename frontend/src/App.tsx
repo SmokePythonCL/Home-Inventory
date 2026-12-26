@@ -82,12 +82,6 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    const signedOut = () => setUser(null);
-    window.addEventListener("hi:unauthorized", signedOut);
-    return () => window.removeEventListener("hi:unauthorized", signedOut);
-  }, []);
-
   // Also when the network returns: opened offline, the app does not know if a captcha is due.
   const loadStatus = useCallback(() => {
     apiFetch<{ needs_setup: boolean; user: User | null; captcha_site_key: string | null }>("/api/auth/status")
@@ -104,12 +98,22 @@ export default function App() {
   useEffect(() => {
     loadStatus();
     window.addEventListener("online", loadStatus);
-    return () => window.removeEventListener("online", loadStatus);
+    // The session ended: back to the login, with the captcha this network needs now.
+    const signedOut = () => {
+      setUser(null);
+      loadStatus();
+    };
+    window.addEventListener("hi:unauthorized", signedOut);
+    return () => {
+      window.removeEventListener("online", loadStatus);
+      window.removeEventListener("hi:unauthorized", signedOut);
+    };
   }, [loadStatus]);
 
   const handleLogout = async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
     setUser(null);
+    loadStatus();
   };
 
   if (loadingAuth) {

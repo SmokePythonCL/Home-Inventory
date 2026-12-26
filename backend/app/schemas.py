@@ -47,7 +47,8 @@ class PasswordConfirmation(BaseModel):
     password: str
 
 
-class TotpCode(BaseModel):
+class TotpEnableRequest(BaseModel):
+    secret: str = Field(max_length=64, description="El que entregó setup: prueba que se pasó por la contraseña")
     code: str = Field(max_length=20)
 
 

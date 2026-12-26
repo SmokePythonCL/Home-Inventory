@@ -53,6 +53,8 @@ async def lifespan(_: FastAPI):
         )
     if bool(cfg.turnstile_site_key) != bool(cfg.turnstile_secret):
         logger.warning("Captcha desactivado: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET juntas.")
+    if cfg.turnstile_enabled and not cfg.public_url:
+        logger.warning("Captcha sin PUBLIC_URL: no se comprobará en qué dominio se resolvió.")
     init_db()
     _run_maintenance()
     tasks = [asyncio.create_task(_daily_maintenance_loop()), asyncio.create_task(retention_loop())]

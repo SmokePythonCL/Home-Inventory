@@ -109,7 +109,7 @@ export function LoginPage({ needsSetup, captchaSiteKey, onCaptchaMissing, onAuth
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
+          <div role="alert" className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-sm">
             {error}
           </div>
         )}
@@ -129,6 +129,9 @@ export function LoginPage({ needsSetup, captchaSiteKey, onCaptchaMissing, onAuth
                 required
                 autoFocus
                 maxLength={20}
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 autoComplete="one-time-code"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
@@ -146,7 +149,13 @@ export function LoginPage({ needsSetup, captchaSiteKey, onCaptchaMissing, onAuth
             >
               {loading ? "Verificando..." : "Verificar"}
             </button>
-            <button type="button" onClick={backToPassword} className="w-full text-xs text-slate-500 underline">
+            <button
+              type="button"
+              onClick={() => {
+                backToPassword();
+                setError(null);
+              }}
+              className="w-full text-xs text-slate-500 underline">
               Usar otra cuenta
             </button>
           </form>
