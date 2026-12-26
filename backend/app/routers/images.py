@@ -2,7 +2,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from app.auth import get_current_user
+from app.auth import ai_user
 from app.services.product_images import search_images
 
 router = APIRouter(prefix="/api/images", tags=["images"])
@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/images", tags=["images"])
 async def search_product_images(
     q: str = Query(default="", max_length=200),
     barcode: Optional[str] = Query(default=None, max_length=32),
-    _: dict[str, Any] = Depends(get_current_user),
+    _: dict[str, Any] = Depends(ai_user),
 ) -> dict[str, Any]:
     """Candidate product pictures (barcode databases and web search), with inline thumbnails."""
     candidates = await search_images(q, barcode)

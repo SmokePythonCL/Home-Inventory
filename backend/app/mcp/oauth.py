@@ -175,3 +175,21 @@ def verify_access_token(db: sqlite3.Connection, token: str) -> Optional[dict[str
     principal = dict(row)
     principal["scopes"] = set(principal.pop("scope").split())
     return principal
+
+
+def revoke_user_tokens(db: sqlite3.Connection, user_id: int) -> None:
+    """Disconnects every assistant of a user. The caller commits."""
+    db.execute("UPDATE oauth_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (iso(utcnow()), user_id))
+    db.execute("DELETE FROM oauth_codes WHERE user_id = ?", (user_id,))
+
+
+def purge_expired(db: sqlite3.Connection) -> int:
+    """Deletes codes and grants that can no longer be used. Revoked grants stay 30 days to detect token reuse."""
+    now = utcnow()
+    removed = db.execute("DELETE FROM oauth_codes WHERE expires_at < ?", (iso(now - timedelta(days=1)),)).rowcount
+    removed += db.execute(
+        "DELETE FROM oauth_tokens WHERE refresh_expires_at < ? OR revoked_at < ?",
+        (iso(now), iso(now - REFRESH_TOKEN_TTL)),
+    ).rowcount
+    db.commit()
+    return removed

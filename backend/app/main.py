@@ -10,9 +10,11 @@ from fastapi.staticfiles import StaticFiles
 
 from app.auth import get_current_user
 from app.config import get_settings
-from app.database import init_db
+from app.database import get_connection, init_db
 from app.errors import DomainError
 from app.routers import ai, auth, images, import_export, inbox, mcp, oauth, items, loans, locations, search, stats, tags
+from app.mcp.oauth import purge_expired
+from app.security_headers import SecurityHeadersMiddleware
 from app.services.backup import maybe_run_weekly_backup
 from app.services.mail_ingest import retention_loop
 
@@ -20,13 +22,25 @@ from app.services.mail_ingest import retention_loop
 logger = logging.getLogger("uvicorn.error")
 
 
-async def _weekly_backup_loop() -> None:
+def _purge_oauth() -> None:
+    db = get_connection()
+    try:
+        purge_expired(db)
+    finally:
+        db.close()
+
+
+async def _daily_maintenance_loop() -> None:
     while True:
         await asyncio.sleep(24 * 3600)
         try:
             maybe_run_weekly_backup()
         except Exception:
             logger.exception("Falló el respaldo semanal")
+        try:
+            _purge_oauth()
+        except Exception:
+            logger.exception("Falló la limpieza de accesos OAuth vencidos")
 
 
 @asynccontextmanager
@@ -36,12 +50,14 @@ async def lifespan(_: FastAPI):
         logger.warning(
             "SECRET_KEY insegura o corta (<32 bytes). Configura una clave aleatoria larga en .env."
         )
+    if bool(cfg.turnstile_site_key) != bool(cfg.turnstile_secret):
+        logger.warning("Captcha desactivado: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET juntas.")
     init_db()
     try:
         maybe_run_weekly_backup()
     except Exception:
         logger.exception("Falló el respaldo semanal")
-    tasks = [asyncio.create_task(_weekly_backup_loop()), asyncio.create_task(retention_loop())]
+    tasks = [asyncio.create_task(_daily_maintenance_loop()), asyncio.create_task(retention_loop())]
     try:
         yield
     finally:
@@ -50,7 +66,9 @@ async def lifespan(_: FastAPI):
 
 
 settings = get_settings()
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+# No interactive docs: the app is on the internet and its API map is nobody else's business.
+app = FastAPI(title=settings.app_name, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.exception_handler(DomainError)

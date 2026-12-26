@@ -5,9 +5,11 @@ interface QRCodeSvgProps {
   value: string;
   size?: number;
   className?: string;
+  /** Replaces the default, which repeats the value. */
+  alt?: string;
 }
 
-export function QRCodeSvg({ value, size = 160, className = "" }: QRCodeSvgProps) {
+export function QRCodeSvg({ value, size = 160, className = "", alt }: QRCodeSvgProps) {
   const [dataUrl, setDataUrl] = useState<string>("");
 
   useEffect(() => {
@@ -41,7 +43,7 @@ export function QRCodeSvg({ value, size = 160, className = "" }: QRCodeSvgProps)
   return (
     <img
       src={dataUrl}
-      alt={`QR ${value}`}
+      alt={alt ?? `QR ${value}`}
       width={size}
       height={size}
       className={`rounded border border-slate-200 bg-white p-1 ${className}`}

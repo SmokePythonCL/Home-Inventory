@@ -19,11 +19,14 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from app.auth import (
+    ChallengeExpiredError,
     LoginBlockedError,
     authenticate,
+    complete_totp_login,
     create_access_token,
-    decode_access_token,
+    create_totp_challenge,
     require_admin,
+    session_user,
     set_auth_cookie,
 )
 from app.config import get_settings
@@ -31,6 +34,8 @@ from app.database import get_db
 from app.errors import NotFoundError
 from app.mcp import oauth
 from app.ratelimit import client_ip, oauth_register_limiter, oauth_token_limiter
+from app.security_headers import TURNSTILE_ORIGIN
+from app.services import turnstile
 
 router = APIRouter(tags=["oauth"])
 
@@ -38,7 +43,7 @@ CORS_HEADERS = oauth.CORS_HEADERS
 PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-ancestors 'none'",
+    "Content-Security-Policy": f"default-src 'none'; script-src {TURNSTILE_ORIGIN}; frame-src {TURNSTILE_ORIGIN}; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
 }
 AUTH_PARAMS = ("client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "scope", "resource")
@@ -180,14 +185,7 @@ def _hidden(params: dict[str, str]) -> str:
 
 
 def _session_user(request: Request, db: sqlite3.Connection) -> Optional[dict[str, Any]]:
-    token = request.cookies.get(get_settings().cookie_name)
-    payload = decode_access_token(token) if token else None
-    if not payload or "sub" not in payload:
-        return None
-    row = db.execute(
-        "SELECT id, username, display_name, role FROM users WHERE id = ?", (int(payload["sub"]),)
-    ).fetchone()
-    return dict(row) if row else None
+    return session_user(db, request.cookies.get(get_settings().cookie_name))
 
 
 def _validate_request(db: sqlite3.Connection, params: dict[str, str], request: Request) -> Optional[str]:
@@ -209,7 +207,14 @@ def _redirect_with(redirect_uri: str, **query: str) -> RedirectResponse:
     return RedirectResponse(urlunparse(parts._replace(query=urlencode(merged))), status_code=303)
 
 
-def _login_form(params: dict[str, str], client_name: str, error: str = "") -> HTMLResponse:
+def _login_form(request: Request, params: dict[str, str], client_name: str, error: str = "") -> HTMLResponse:
+    site_key = turnstile.site_key_for(request)
+    captcha = (
+        f'<div class="cf-turnstile" data-sitekey="{escape(site_key)}" data-action="{turnstile.ACTION}" data-language="es"></div>'
+        f'<script src="{TURNSTILE_ORIGIN}/turnstile/v0/api.js" async defer></script>'
+        if site_key
+        else ""
+    )
     err = f'<p class="error">{escape(error)}</p>' if error else ""
     return _page(
         "Iniciar sesión",
@@ -219,7 +224,22 @@ def _login_form(params: dict[str, str], client_name: str, error: str = "") -> HT
 <input type="hidden" name="step" value="login">
 <label>Usuario<input type="text" name="username" autocomplete="username" required autofocus></label>
 <label>Contraseña<input type="password" name="password" autocomplete="current-password" required></label>
-<div class="row"><button class="primary" type="submit">Continuar</button></div>
+{captcha}<div class="row"><button class="primary" type="submit">Continuar</button></div>
+</form>""",
+        401 if error else 200,
+    )
+
+
+def _totp_form(params: dict[str, str], challenge: str, error: str = "") -> HTMLResponse:
+    err = f'<p class="error">{escape(error)}</p>' if error else ""
+    return _page(
+        "Verificación en dos pasos",
+        f"""<h1>Verificación en dos pasos</h1>
+<p class="muted">Escribe el código de tu app de autenticación o uno de recuperación.</p>{err}
+<form method="post" action="/oauth/authorize">{_hidden(params)}
+<input type="hidden" name="step" value="totp"><input type="hidden" name="challenge" value="{escape(challenge)}">
+<label>Código<input type="text" name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
+<div class="row"><button class="primary" type="submit">Verificar</button></div>
 </form>""",
         401 if error else 200,
     )
@@ -249,6 +269,14 @@ def _consent_form(params: dict[str, str], client: dict[str, Any], user: dict[str
     )
 
 
+def _signed_in_consent(
+    db: sqlite3.Connection, params: dict[str, str], client: dict[str, Any], user: dict[str, Any], request: Request
+) -> HTMLResponse:
+    response = _consent_form(params, client, user)
+    set_auth_cookie(response, create_access_token(db, user["id"]), request)
+    return response
+
+
 @router.get("/oauth/authorize", include_in_schema=False)
 def authorize_page(request: Request, db: sqlite3.Connection = Depends(get_db)) -> Response:
     params = {k: request.query_params.get(k, "") for k in AUTH_PARAMS}
@@ -264,7 +292,7 @@ def authorize_page(request: Request, db: sqlite3.Connection = Depends(get_db)) -
     client = oauth.get_client(db, params["client_id"])
     user = _session_user(request, db)
     if not user:
-        return _login_form(params, client["client_name"])
+        return _login_form(request, params, client["client_name"])
     return _consent_form(params, client, user)
 
 
@@ -277,22 +305,36 @@ async def authorize_submit(request: Request, db: sqlite3.Connection = Depends(ge
     client = oauth.get_client(db, params["client_id"])
 
     if form.get("step") == "login":
+        if not await asyncio.to_thread(turnstile.passes, request, str(form.get(turnstile.FORM_FIELD, ""))):
+            return _login_form(request, params, client["client_name"], "Completa la verificación anti-bots.")
         try:
             # bcrypt off the event loop; no per-account lockout on this public page.
             user = await asyncio.to_thread(
                 authenticate, db, str(form.get("username", "")), str(form.get("password", "")), request, False
             )
         except LoginBlockedError:
-            return _login_form(params, client["client_name"], "Demasiados intentos fallidos. Espera unos minutos.")
+            return _login_form(request, params, client["client_name"], "Demasiados intentos fallidos. Espera unos minutos.")
         if not user:
-            return _login_form(params, client["client_name"], "Usuario o contraseña incorrectos.")
-        response = _consent_form(params, client, user)
-        set_auth_cookie(response, create_access_token(user["id"], user["username"], user["role"]), request)
-        return response
+            return _login_form(request, params, client["client_name"], "Usuario o contraseña incorrectos.")
+        if user["totp_enabled"]:
+            return _totp_form(params, create_totp_challenge(db, user["id"]))
+        return _signed_in_consent(db, params, client, user, request)
+
+    if form.get("step") == "totp":
+        challenge = str(form.get("challenge", ""))
+        try:
+            user = complete_totp_login(db, challenge, str(form.get("code", ""))[:20])
+        except LoginBlockedError:
+            return _totp_form(params, challenge, "Demasiados intentos fallidos. Espera unos minutos.")
+        except ChallengeExpiredError:
+            return _login_form(request, params, client["client_name"], "El inicio de sesión venció; vuelve a empezar.")
+        if not user:
+            return _totp_form(params, challenge, "Código incorrecto o ya usado.")
+        return _signed_in_consent(db, params, client, user, request)
 
     user = _session_user(request, db)
     if not user:
-        return _login_form(params, client["client_name"], "Tu sesión expiró; vuelve a iniciar sesión.")
+        return _login_form(request, params, client["client_name"], "Tu sesión expiró; vuelve a iniciar sesión.")
     expected = oauth.csrf_token(user["id"], params["client_id"], params["redirect_uri"])
     if not hmac.compare_digest(expected, str(form.get("csrf", ""))):
         return _page("Solicitud inválida", '<h1>Solicitud inválida</h1><p class="error">Formulario vencido o alterado.</p>', 400)

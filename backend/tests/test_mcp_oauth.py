@@ -48,7 +48,7 @@ def _consent(client: TestClient, params: dict, allow_write: bool = True) -> str:
     assert page.headers["x-frame-options"] == "DENY"
     form = {k: v for k, v in params.items() if k != "response_type"}
     if 'name="step" value="login"' in page.text:
-        page = client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "secret123"})
+        page = client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "secret12345"})
         assert page.status_code == 200
     csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', page.text).group(1)
     granted = ["inventory:read"] + (["inventory:write"] if allow_write else [])
@@ -199,7 +199,7 @@ def test_consent_requires_valid_csrf(client: TestClient):
 
 def test_connections_list_and_revoke(client: TestClient):
     _, tokens = _connect(client)
-    client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
+    client.post("/api/auth/login", json={"username": "admin", "password": "secret12345"})
     conns = client.get("/api/oauth/connections").json()
     assert len(conns) == 1 and conns[0]["client_name"] == "Claude"
     assert client.delete(f"/api/oauth/connections/{conns[0]['id']}").status_code == 200
@@ -229,7 +229,7 @@ def test_public_login_failures_do_not_lock_the_pwa_account(client: TestClient):
         tunnel.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "bad"},
                     headers={"cf-connecting-ip": f"203.0.113.{i}"})
     # Different public IPs failing on the consent page must not block the owner in the PWA
-    assert client.post("/api/auth/login", json={"username": "admin", "password": "secret123"}).status_code == 200
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "secret12345"}).status_code == 200
 
 
 def test_public_login_is_throttled_per_ip(client: TestClient):
@@ -240,7 +240,7 @@ def test_public_login_is_throttled_per_ip(client: TestClient):
     form = {k: v for k, v in _auth_params(client_id, challenge).items() if k != "response_type"}
     for _ in range(5):
         client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "bad"})
-    blocked = client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "secret123"})
+    blocked = client.post("/oauth/authorize", data={**form, "step": "login", "username": "admin", "password": "secret12345"})
     assert "Demasiados intentos" in blocked.text
 
 
@@ -255,7 +255,7 @@ def test_batches_are_capped(client: TestClient):
 
 def test_restoring_a_backup_drops_oauth_grants(client: TestClient):
     _, tokens = _connect(client)
-    client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
+    client.post("/api/auth/login", json={"username": "admin", "password": "secret12345"})
     backup = client.get("/api/backup/download").content
     res = client.post("/api/backup/restore", files={"file": ("b.zip", backup, "application/zip")})
     assert res.status_code == 200, res.text

@@ -2,6 +2,7 @@ export interface User {
   id: number;
   username: string;
   display_name: string;
+  totp_enabled?: boolean;
   role: "admin" | "member";
   created_at: string;
 }

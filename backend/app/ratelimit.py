@@ -31,6 +31,18 @@ def client_ip(request: Request) -> str:
     return peer or "unknown"
 
 
+def is_public_request(request: Request) -> bool:
+    """True for requests that came from the internet, through the Cloudflare tunnel.
+
+    cloudflared connects from this host and always sets cf-connecting-ip.
+    """
+    peer = request.client.host if request.client else ""
+    try:
+        return ipaddress.ip_address(peer).is_loopback and "cf-connecting-ip" in request.headers
+    except ValueError:
+        return False
+
+
 class LoginRateLimiter:
     def __init__(self, max_failures: int = MAX_FAILURES, window: int = WINDOW_SECONDS) -> None:
         self.max_failures = max_failures
@@ -80,6 +92,8 @@ class LoginRateLimiter:
 
 
 login_limiter = LoginRateLimiter()
+# Second-factor codes, per account: reaching this step already takes the password.
+totp_limiter = LoginRateLimiter(max_failures=10)
 
 
 class SlidingWindowLimiter:
@@ -110,4 +124,5 @@ class SlidingWindowLimiter:
 
 oauth_register_limiter = SlidingWindowLimiter(20, 60)
 oauth_token_limiter = SlidingWindowLimiter(30, 60)
+ai_request_limiter = SlidingWindowLimiter(30, 60)
 mcp_request_limiter = SlidingWindowLimiter(120, 60)

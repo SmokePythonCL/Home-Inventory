@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
-from app.auth import get_current_user
+from app.auth import ai_user
 from app.config import get_settings
 from app.database import get_db
 from app.errors import ValidationError
@@ -63,7 +63,7 @@ async def _read_capture_files(files: list[UploadFile]) -> list[ai.Blob]:
 async def capture_item(
     files: list[UploadFile] = File(...),
     hint: Optional[str] = Form(default=None, max_length=500),
-    _: dict[str, Any] = Depends(get_current_user),
+    _: dict[str, Any] = Depends(ai_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     """Reads 1-4 photos (product, label, receipt) and returns a suggested item. Creates nothing."""
@@ -114,7 +114,7 @@ async def refine_item(
     suggestion: str = Form(..., max_length=20_000),
     message: str = Form(..., max_length=1000),
     history: str = Form(default="[]", max_length=50_000),
-    _: dict[str, Any] = Depends(get_current_user),
+    _: dict[str, Any] = Depends(ai_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     """Chat turn over a capture: the form as it is now, prior turns and a request. Creates nothing.

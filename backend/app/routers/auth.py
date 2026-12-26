@@ -3,26 +3,36 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.auth import (
+    ChallengeExpiredError,
     LoginBlockedError,
     authenticate,
     clear_auth_cookie,
+    complete_totp_login,
     create_access_token,
-    decode_access_token,
+    create_totp_challenge,
+    end_sessions,
     get_current_user,
     hash_password,
     require_admin,
+    session_user,
     set_auth_cookie,
     verify_password,
 )
 from app.config import get_settings
 from app.database import get_db
+from app.mcp.oauth import revoke_user_tokens
 from app.schemas import (
     ChangePasswordRequest,
     LoginRequest,
+    PasswordConfirmation,
     SetupRequest,
+    TotpCode,
+    TotpDisableRequest,
+    TotpLoginRequest,
     UserCreate,
     UserUpdate,
 )
+from app.services import totp, turnstile
 
 router = APIRouter(tags=["auth"])
 
@@ -30,20 +40,29 @@ router = APIRouter(tags=["auth"])
 @router.get("/api/auth/status")
 def auth_status(request: Request, db: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    needs_setup = count == 0
-    user = None
-    settings = get_settings()
-    token = request.cookies.get(settings.cookie_name)
-    if token:
-        payload = decode_access_token(token)
-        if payload and "sub" in payload:
-            row = db.execute(
-                "SELECT id, username, display_name, role, created_at FROM users WHERE id = ?",
-                (int(payload["sub"]),),
-            ).fetchone()
-            if row:
-                user = dict(row)
-    return {"needs_setup": needs_setup, "user": user}
+    return {
+        "needs_setup": count == 0,
+        "user": session_user(db, request.cookies.get(get_settings().cookie_name)),
+        "captcha_site_key": turnstile.site_key_for(request),
+    }
+
+
+def _start_session(db: sqlite3.Connection, user_id: int, request: Request, response: Response) -> None:
+    set_auth_cookie(response, create_access_token(db, user_id), request)
+
+
+def _require_password(db: sqlite3.Connection, user_id: int, password: str) -> None:
+    row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row or not verify_password(password, row["password_hash"]):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La contraseña actual es incorrecta")
+
+
+def _blocked(exc: LoginBlockedError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Demasiados intentos fallidos. Intenta de nuevo en unos minutos.",
+        headers={"Retry-After": str(exc.retry_after)},
+    )
 
 
 @router.post("/api/auth/setup", status_code=status.HTTP_201_CREATED)
@@ -70,10 +89,8 @@ def setup_admin(
         "SELECT id, username, display_name, role, created_at FROM users WHERE id = ?",
         (user_id,),
     ).fetchone()
-    user = dict(row)
-    token = create_access_token(user["id"], user["username"], user["role"])
-    set_auth_cookie(response, token, request)
-    return {"user": user}
+    _start_session(db, user_id, request, response)
+    return {"user": dict(row)}
 
 
 @router.post("/api/auth/login")
@@ -83,21 +100,37 @@ def login(
     response: Response,
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
+    if not turnstile.passes(request, body.captcha_token):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Completa la verificación anti-bots e intenta de nuevo")
     try:
         user = authenticate(db, body.username, body.password, request)
     except LoginBlockedError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Demasiados intentos fallidos. Intenta de nuevo en unos minutos.",
-            headers={"Retry-After": str(exc.retry_after)},
-        ) from exc
+        raise _blocked(exc) from exc
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Usuario o contraseña incorrectos",
-        )
-    token = create_access_token(user["id"], user["username"], user["role"])
-    set_auth_cookie(response, token, request)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario o contraseña incorrectos")
+    if user["totp_enabled"]:
+        return {"needs_totp": True, "challenge": create_totp_challenge(db, user["id"])}
+    _start_session(db, user["id"], request, response)
+    return {"user": user}
+
+
+@router.post("/api/auth/login/totp")
+def login_totp(
+    body: TotpLoginRequest,
+    request: Request,
+    response: Response,
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    """Second step for accounts with a second factor: a TOTP code or a recovery code."""
+    try:
+        user = complete_totp_login(db, body.challenge, body.code)
+    except LoginBlockedError as exc:
+        raise _blocked(exc) from exc
+    except ChallengeExpiredError as exc:
+        raise HTTPException(status.HTTP_410_GONE, "El inicio de sesión venció; ingresa tu contraseña otra vez") from exc
+    if not user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Código incorrecto o ya usado")
+    _start_session(db, user["id"], request, response)
     return {"user": user}
 
 
@@ -115,22 +148,90 @@ def get_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
 @router.post("/api/auth/change-password")
 def change_password(
     body: ChangePasswordRequest,
+    request: Request,
+    response: Response,
     user: dict[str, Any] = Depends(get_current_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, str]:
-    row = db.execute(
-        "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
-    ).fetchone()
-    if not row or not verify_password(body.current_password, row["password_hash"]):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="La contraseña actual es incorrecta",
-        )
-    new_hash = hash_password(body.new_password)
-    db.execute(
-        "UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user["id"])
-    )
+    """Closes every other session and disconnects the user's MCP assistants."""
+    _require_password(db, user["id"], body.current_password)
+    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), user["id"]))
+    end_sessions(db, user["id"])
+    revoke_user_tokens(db, user["id"])
     db.commit()
+    _start_session(db, user["id"], request, response)
+    return {"status": "ok"}
+
+
+@router.post("/api/auth/logout-all")
+def logout_all(
+    request: Request,
+    response: Response,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, str]:
+    """Closes the user's sessions on every other device; this one stays."""
+    end_sessions(db, user["id"])
+    db.commit()
+    _start_session(db, user["id"], request, response)
+    return {"status": "ok"}
+
+
+@router.post("/api/auth/totp/setup")
+def totp_setup(
+    body: PasswordConfirmation,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, str]:
+    """Creates a secret that takes effect once a code generated from it is confirmed."""
+    if user["totp_enabled"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El segundo factor ya está activo")
+    _require_password(db, user["id"], body.password)
+    secret = totp.new_secret()
+    db.execute("UPDATE users SET totp_secret = ?, totp_last_step = 0 WHERE id = ?", (secret, user["id"]))
+    db.commit()
+    return {"secret": secret, "uri": totp.provisioning_uri(secret, user["username"], get_settings().app_name)}
+
+
+@router.post("/api/auth/totp/enable")
+def totp_enable(
+    body: TotpCode,
+    request: Request,
+    response: Response,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, list[str]]:
+    if user["totp_enabled"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El segundo factor ya está activo")
+    if not totp.consume_code(db, user["id"], body.code):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Código incorrecto. Revisa que la hora del teléfono sea automática"
+        )
+    db.execute("UPDATE users SET totp_enabled = 1 WHERE id = ?", (user["id"],))
+    codes = totp.replace_recovery_codes(db, user["id"])
+    end_sessions(db, user["id"])
+    db.commit()
+    _start_session(db, user["id"], request, response)
+    return {"recovery_codes": codes}
+
+
+@router.post("/api/auth/totp/disable")
+def totp_disable(
+    body: TotpDisableRequest,
+    request: Request,
+    response: Response,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: sqlite3.Connection = Depends(get_db),
+) -> dict[str, str]:
+    if not user["totp_enabled"]:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "El segundo factor no está activo")
+    _require_password(db, user["id"], body.password)
+    if not totp.consume_code(db, user["id"], body.code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Código incorrecto o ya usado")
+    totp.disable(db, user["id"])
+    end_sessions(db, user["id"])
+    db.commit()
+    _start_session(db, user["id"], request, response)
     return {"status": "ok"}
 
 
@@ -204,6 +305,9 @@ def update_user(
     if updates:
         params.append(user_id)
         db.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
+        if body.password is not None:
+            end_sessions(db, user_id)
+            revoke_user_tokens(db, user_id)
         db.commit()
 
     updated = db.execute(

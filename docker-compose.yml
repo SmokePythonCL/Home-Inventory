@@ -22,6 +22,8 @@ services:
       - MAIL_ADDRESS=${MAIL_ADDRESS:-}
       - MAIL_RETENTION_DAYS=${MAIL_RETENTION_DAYS:-30}
       - PUBLIC_URL=${PUBLIC_URL:-}
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
+      - TURNSTILE_SECRET=${TURNSTILE_SECRET:-}
     volumes:
       - ./data:/data
     restart: unless-stopped

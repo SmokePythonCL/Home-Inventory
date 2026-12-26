@@ -63,7 +63,7 @@ def test_login_rate_limit(client: TestClient):
     for _ in range(5):
         res = client.post("/api/auth/login", json={"username": "admin", "password": "bad"})
         assert res.status_code == 401
-    blocked = client.post("/api/auth/login", json={"username": "admin", "password": "secret123"})
+    blocked = client.post("/api/auth/login", json={"username": "admin", "password": "secret12345"})
     assert blocked.status_code == 429
     assert int(blocked.headers["Retry-After"]) > 0
 
