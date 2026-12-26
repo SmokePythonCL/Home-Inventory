@@ -34,13 +34,10 @@ def client_ip(request: Request) -> str:
 def is_public_request(request: Request) -> bool:
     """True for requests that came from the internet, through the Cloudflare tunnel.
 
-    cloudflared connects from this host and always sets cf-connecting-ip.
+    Only the header is checked, never the peer address: uvicorn may have replaced it with the
+    visitor's. Cloudflare always sets the header, and forging it from the LAN only adds a captcha.
     """
-    peer = request.client.host if request.client else ""
-    try:
-        return ipaddress.ip_address(peer).is_loopback and "cf-connecting-ip" in request.headers
-    except ValueError:
-        return False
+    return "cf-connecting-ip" in request.headers
 
 
 class LoginRateLimiter:
@@ -60,7 +57,7 @@ class LoginRateLimiter:
 
     @staticmethod
     def _keys(ip: str, username: str, per_user: bool) -> list[str]:
-        # The per-user counter is skipped on the public OAuth page: otherwise anyone on the
+        # The per-user counter is skipped for logins from the internet: otherwise anyone on the
         # internet could keep an account locked by failing 5 times every 15 minutes.
         return [f"ip:{ip}"] + ([f"user:{username.lower()}"] if per_user else [])
 
@@ -94,6 +91,8 @@ class LoginRateLimiter:
 login_limiter = LoginRateLimiter()
 # Second-factor codes, per account: reaching this step already takes the password.
 totp_limiter = LoginRateLimiter(max_failures=10)
+# A signed-in user confirming their own password, so a stolen session cannot guess it.
+confirm_limiter = LoginRateLimiter()
 
 
 class SlidingWindowLimiter:

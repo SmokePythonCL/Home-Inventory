@@ -21,3 +21,13 @@ Lo que se corrigió antes del PR está en el commit `fix: address thermos review
 9. `verify_access_token` hace un commit por request MCP para `last_used_at`; escribirlo como mucho una vez por minuto.
 10. Tests: resetear todos los limitadores en `conftest.py`; `FakeImap` sin estado a nivel de clase; separar `test_search_and_hardening.py` por dominio; evitar `asyncio.run` por sync con un `asyncio.Lock` de módulo.
 11. Migraciones atómicas de verdad (`BEGIN` explícito con DDL y `user_version` juntos) en vez de depender de `IF NOT EXISTS`.
+
+# Seguimiento de la revisión thermos (rama `feat/login-hardening`)
+
+Los hallazgos de seguridad y los de mantenibilidad que convenía cerrar antes del merge están en el commit de revisión. Quedó para después:
+
+12. **Un solo flujo de inicio de sesión.** `routers/auth.py` y `routers/oauth.py` repiten captcha → contraseña → TOTP → sesión. Moverlo a `app/login.py` (`start_login`, `finish_login`) con errores tipados; cada router solo traduce a JSON o HTML. Hacerlo junto con el punto 2.
+13. **Dividir `auth.py`.** Tokens y versiones de sesión a `app/sessions.py`; en `auth.py` solo las dependencias de FastAPI.
+14. **Limitador por clave.** `totp_limiter` y `confirm_limiter` pasan su clave en el parámetro `ip` de `LoginRateLimiter`. Un `FailureLimiter(*keys)` quita el flag `per_user`.
+15. **Forma única del usuario.** `totp_enabled` no viene en setup ni en `/api/users`; por eso es opcional en `types.ts`.
+16. **Frontend.** Separar el paso TOTP de `LoginPage.tsx` y compartir el mínimo de 10 caracteres entre `LoginPage` y `SettingsPage`.

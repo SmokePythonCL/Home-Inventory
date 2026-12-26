@@ -88,7 +88,8 @@ export default function App() {
     return () => window.removeEventListener("hi:unauthorized", signedOut);
   }, []);
 
-  useEffect(() => {
+  // Also when the network returns: opened offline, the app does not know if a captcha is due.
+  const loadStatus = useCallback(() => {
     apiFetch<{ needs_setup: boolean; user: User | null; captcha_site_key: string | null }>("/api/auth/status")
       .then((res) => {
         setCaptchaSiteKey(res.captcha_site_key);
@@ -96,8 +97,15 @@ export default function App() {
         setUser(res.user);
         if (res.user) refreshStats();
       })
+      .catch(() => {})
       .finally(() => setLoadingAuth(false));
   }, [refreshStats]);
+
+  useEffect(() => {
+    loadStatus();
+    window.addEventListener("online", loadStatus);
+    return () => window.removeEventListener("online", loadStatus);
+  }, [loadStatus]);
 
   const handleLogout = async () => {
     await apiFetch("/api/auth/logout", { method: "POST" });
@@ -117,6 +125,7 @@ export default function App() {
       <LoginPage
         needsSetup={needsSetup}
         captchaSiteKey={captchaSiteKey}
+        onCaptchaMissing={loadStatus}
         onAuthenticated={(u) => {
           setUser(u);
           setNeedsSetup(false);

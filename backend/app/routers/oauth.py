@@ -308,9 +308,9 @@ async def authorize_submit(request: Request, db: sqlite3.Connection = Depends(ge
         if not await asyncio.to_thread(turnstile.passes, request, str(form.get(turnstile.FORM_FIELD, ""))):
             return _login_form(request, params, client["client_name"], "Completa la verificación anti-bots.")
         try:
-            # bcrypt off the event loop; no per-account lockout on this public page.
+            # bcrypt off the event loop
             user = await asyncio.to_thread(
-                authenticate, db, str(form.get("username", "")), str(form.get("password", "")), request, False
+                authenticate, db, str(form.get("username", "")), str(form.get("password", "")), request
             )
         except LoginBlockedError:
             return _login_form(request, params, client["client_name"], "Demasiados intentos fallidos. Espera unos minutos.")
