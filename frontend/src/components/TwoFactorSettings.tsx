@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { User } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
+import { CopyButton } from "./CopyButton";
 import { QRCodeSvg } from "./QRCodeSvg";
 
 type Step =
@@ -63,7 +64,7 @@ export function TwoFactorSettings() {
         const res = await post<{ secret: string; uri: string }>("totp/setup", { password });
         go({ name: "confirm", ...res });
       } else if (step.name === "confirm") {
-        const res = await post<{ recovery_codes: string[] }>("totp/enable", { code });
+        const res = await post<{ recovery_codes: string[] }>("totp/enable", { secret: step.secret, code });
         setEnabled(true);
         go({ name: "codes", codes: res.recovery_codes });
       } else if (step.name === "disable") {
@@ -87,6 +88,7 @@ export function TwoFactorSettings() {
       <input
         type="password"
         required
+        autoFocus
         autoComplete="current-password"
         value={password}
         onChange={(e) => setPassword(e.target.value)}
@@ -94,13 +96,18 @@ export function TwoFactorSettings() {
       />
     </label>
   );
-  const codeField = (label: string) => (
+  const codeField = (label: string, onlyDigits = false) => (
     <label className="block text-xs">
       {label}
       <input
         type="text"
         required
         maxLength={20}
+        autoFocus={onlyDigits}
+        inputMode={onlyDigits ? "numeric" : "text"}
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
         autoComplete="one-time-code"
         value={code}
         onChange={(e) => setCode(e.target.value)}
@@ -168,9 +175,10 @@ export function TwoFactorSettings() {
           <QRCodeSvg value={step.uri} size={180} alt="QR para la app de autenticación" />
           <p className="text-xs text-slate-500">
             ¿Estás en el mismo teléfono? <a href={step.uri} className="text-[#2563EB] underline">Abrir en la app</a>{" "}
-            o copia la clave: <code className="break-all select-all">{step.secret}</code>
+            o copia la clave: <code className="break-all select-all">{step.secret}</code>{" "}
+            <CopyButton text={step.secret} label="Copiar clave" />
           </p>
-          {codeField("Código de 6 dígitos")}
+          {codeField("Código de 6 dígitos", true)}
           {buttons("Activar")}
         </form>
       )}
@@ -181,14 +189,17 @@ export function TwoFactorSettings() {
             Guarda estos códigos de recuperación fuera del teléfono. Cada uno sirve una vez, por si pierdes la
             app. <strong>No se volverán a mostrar.</strong>
           </p>
-          <pre className="grid grid-cols-2 gap-x-4 gap-y-1 max-w-xs p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm select-all">
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-1 max-w-xs p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm font-mono">
             {step.codes.map((c) => (
-              <span key={c}>{c}</span>
+              <li key={c}>{c}</li>
             ))}
-          </pre>
-          <button type="button" onClick={() => go({ name: "idle" })} className={PRIMARY}>
-            Ya los guardé
-          </button>
+          </ul>
+          <div className="flex gap-2">
+            <CopyButton text={step.codes.join("\n")} label="Copiar códigos" className={SECONDARY} />
+            <button type="button" onClick={() => go({ name: "idle" })} className={PRIMARY}>
+              Ya los guardé
+            </button>
+          </div>
         </div>
       )}
 
@@ -205,7 +216,7 @@ export function TwoFactorSettings() {
           {error}
         </div>
       )}
-      {notice && <div className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</div>}
+      {notice && <div role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{notice}</div>}
     </div>
   );
 }

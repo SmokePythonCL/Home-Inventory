@@ -1,3 +1,4 @@
+import hmac
 import sqlite3
 from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -28,8 +29,8 @@ from app.schemas import (
     LoginRequest,
     PasswordConfirmation,
     SetupRequest,
-    TotpCode,
     TotpDisableRequest,
+    TotpEnableRequest,
     TotpLoginRequest,
     UserCreate,
     UserUpdate,
@@ -198,7 +199,7 @@ def totp_setup(
 
 @router.post("/api/auth/totp/enable")
 def totp_enable(
-    body: TotpCode,
+    body: TotpEnableRequest,
     request: Request,
     response: Response,
     user: dict[str, Any] = Depends(get_current_user),
@@ -206,7 +207,15 @@ def totp_enable(
 ) -> dict[str, list[str]]:
     if user["totp_enabled"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "El segundo factor ya está activo")
-    if not totp.consume_code(db, user["id"], body.code):
+    stored = db.execute("SELECT totp_secret FROM users WHERE id = ?", (user["id"],)).fetchone()["totp_secret"]
+    # Otherwise a stolen session could finish an activation its owner left halfway.
+    if not stored or not hmac.compare_digest(stored, body.secret):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "La activación venció; empieza de nuevo")
+    try:
+        ok = check_second_factor(db, user["id"], body.code)
+    except LoginBlockedError as exc:
+        raise _blocked(exc) from exc
+    if not ok:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, "Código incorrecto. Revisa que la hora del teléfono sea automática"
         )

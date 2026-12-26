@@ -17,15 +17,16 @@ let scriptPromise: Promise<TurnstileApi> | null = null;
 function loadTurnstile(): Promise<TurnstileApi> {
   if (window.turnstile) return Promise.resolve(window.turnstile);
   scriptPromise ??= new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = SCRIPT_URL;
-    script.async = true;
-    script.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile")));
-    script.onerror = () => {
+    const fail = () => {
       script.remove();
       scriptPromise = null; // the next mount tries again
       reject(new Error("turnstile"));
     };
+    const script = document.createElement("script");
+    script.src = SCRIPT_URL;
+    script.async = true;
+    script.onload = () => (window.turnstile ? resolve(window.turnstile) : fail());
+    script.onerror = fail;
     document.head.append(script);
   });
   return scriptPromise;
@@ -56,7 +57,10 @@ export function TurnstileWidget({
           language: "es",
           size: "flexible",
           theme: document.documentElement.classList.contains("dark") ? "dark" : "light",
-          callback: (token: string) => callback.current(token),
+          callback: (token: string) => {
+            setFailed(false);
+            callback.current(token);
+          },
           "expired-callback": () => callback.current(null),
           "error-callback": () => {
             callback.current(null);

@@ -53,7 +53,7 @@ def _sql(statement: str, *params) -> list:
 
 def _enable_totp(client: TestClient) -> tuple[str, list[str]]:
     secret = client.post("/api/auth/totp/setup", json={"password": PASSWORD}).json()["secret"]
-    res = client.post("/api/auth/totp/enable", json={"code": _code(secret)})
+    res = client.post("/api/auth/totp/enable", json={"secret": secret, "code": _code(secret)})
     assert res.status_code == 200, res.text
     # As if some time had passed: tests can use the current code again
     _sql("UPDATE users SET totp_last_step = 0")
@@ -180,8 +180,9 @@ def test_totp_guessing_is_blocked(client: TestClient):
 def test_totp_needs_password_and_can_be_disabled(client: TestClient):
     setup_admin(client)
     assert client.post("/api/auth/totp/setup", json={"password": "bad"}).status_code == 400
-    # A secret that was never confirmed does not affect the login
-    client.post("/api/auth/totp/setup", json={"password": PASSWORD})
+    # A secret that was never confirmed does not affect the login, and only who asked for it can confirm it
+    half = client.post("/api/auth/totp/setup", json={"password": PASSWORD}).json()["secret"]
+    assert client.post("/api/auth/totp/enable", json={"secret": totp.new_secret(), "code": _code(half)}).status_code == 400
     assert "user" in client.post("/api/auth/login", json=CREDENTIALS).json()
 
     secret, codes = _enable_totp(client)
