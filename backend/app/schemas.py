@@ -213,6 +213,22 @@ class ItemSuggestion(BaseModel):
     _dates = field_validator("purchase_date", "warranty_until", mode="before")(_iso_date_or_none)
 
 
+class DetectedItem(ItemSuggestion):
+    """One object found in the photos, and where."""
+
+    photo_index: int = Field(default=0, description="Índice de la imagen donde mejor se ve, desde 0")
+    box_2d: Optional[list[float]] = Field(default=None, description="[ymin, xmin, ymax, xmax] de 0 a 1000")
+
+
+class CaptureResult(BaseModel):
+    items: list[DetectedItem] = Field(description="Un elemento por objeto distinto")
+
+
+class AiSettingsUpdate(BaseModel):
+    model: Optional[str] = Field(default=None, max_length=120, description="null = el modelo del servidor")
+    auto_capture: Optional[bool] = None
+
+
 # --- Mail inbox ---
 class PurchaseLine(BaseModel):
     name: str = Field(description="Nombre genérico del producto en español, sin la marca")

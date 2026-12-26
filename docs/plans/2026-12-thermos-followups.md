@@ -7,7 +7,7 @@ Lo que se corrigió antes del PR está en el commit `fix: address thermos review
 1. **Dueño único de las transacciones.** Hoy conviven `commit=` como flag (`services/items.py`: `create_item`, `adjust_stock`) con servicios que hacen commit siempre (`update_item`, `move_items`, OAuth). Objetivo: los servicios nunca hacen commit; `get_db` hace `commit` al terminar bien y `rollback` ante excepción; el loop de correo y el MCP usan `with db:`. Eliminar todos los `commit=`.
 2. **Separar `routers/oauth.py` (≈480 líneas).** `app/oauth/store.py` (registrar cliente, crear/canjear código, rotar refresh, revocar, listar conexiones), `app/oauth/pages.py` (plantillas HTML) y el router solo con HTTP. Mover `app/mcp/oauth.py` a `app/oauth/` (no es específico de MCP). Que `_validate_request` devuelva el cliente y cubra PKCE para no llamarlo dos veces.
 3. **Terminar la extracción a servicios.** `routers/locations.py` (crear, editar, borrar) y `routers/items.py` (borrar, bulk, foto, adjuntos) siguen con SQL y `HTTPException`. `routers/locations.py` repite "el padre existe" en vez de usar `ensure_location_exists`.
-4. **Captura con IA en un servicio.** La orquestación de `routers/ai.py` (barcode, lookup externo, similares, tags) pasa a `services/capture.py`; el router queda con multipart y respuesta.
+4. ~~**Captura con IA en un servicio.**~~ Hecho en `feat/ai-model-and-multi-capture` (`services/capture.py`).
 
 ## Frontend (prioridad media)
 

@@ -15,6 +15,7 @@ import {
 import { StatsResponse, Tag, User } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
 import { McpConnections } from "../components/McpConnections";
+import { AiSettings } from "../components/AiSettings";
 import { MailSettings } from "../components/MailSetup";
 import { TwoFactorSettings } from "../components/TwoFactorSettings";
 
@@ -290,6 +291,8 @@ export function SettingsPage({
         )}
       </div>
       )}
+
+      {user.role === "admin" && <AiSettings />}
 
       <MailSettings isAdmin={user.role === "admin"} />
 

@@ -83,7 +83,8 @@ Opciones disponibles:
 - **Modo Ráfaga**: activa el botón **«Modo Ráfaga»** para fijar una ubicación y registrar múltiples objetos seguidos (foto + nombre + cantidad) sin volver a seleccionar la caja.
 - **Foto bonita**: en «Agregar» o en la ficha (ícono de imagen sobre la foto) puedes **buscar una foto en la web** o **pegar la URL** de una imagen. La búsqueda usa el código de barras (Open Food/Products Facts) y, con `GEMINI_API_KEY`, la búsqueda de Google vía Gemini (fotos citadas y la imagen principal de las páginas de tiendas). La imagen elegida queda como foto principal y tu foto se guarda como adjunto «Foto propia». El servidor descarga la imagen y rechaza URLs que apunten a tu red local.
 - **Stock por cantidad**: toca la cantidad (en la lista o en la ficha) para registrar **Usé**, **Repuse** o **Conté** con cualquier cantidad, incluidos decimales (0,75 L). Los botones −/+ siguen sumando de a uno.
-- **Rellenar con IA**: toma la foto principal y, si quieres, agrega fotos de la etiqueta, placa de serie o la boleta (imagen o PDF) con **«Etiqueta/boleta»**. **«Rellenar con IA»** completa solo los campos vacíos (los marca en morado) y avisa si ya tienes algo parecido. Después aparece **«Ajustar con IA»**: un chat para corregir la lectura («la marca es Makita», «son 2 unidades», «¿qué voltaje dice la placa?»). Cada mensaje reenvía las fotos y el formulario tal como está, y solo se cambian los campos que el modelo modifica. En Modo Ráfaga puedes activar el autollenado en cada foto. Requiere `GEMINI_API_KEY` o un VLM local (ver sección 6).
+- **Varios objetos en una foto**: la IA cuenta sola los objetos. Si hay uno, rellena la ficha. Si hay varios, muestra una tarjeta por objeto con su recorte, para revisar, corregir, sumar al stock de algo que ya tienes u omitir, y se guardan juntos. Los objetos idénticos van en una sola ficha con su cantidad, y un maletín con sus piezas cuenta como uno. Si se equivoca, «Es un solo objeto» repite el análisis. Máximo 20 por foto; para que lea bien marcas y modelos, conviene fotografiar 5 o 6 a la vez.
+- **Rellenar con IA**: la foto se analiza sola al elegirla (se apaga en Ajustes → Inteligencia artificial). Si quieres, agrega fotos de la etiqueta, placa de serie o la boleta (imagen o PDF) con **«Etiqueta/boleta»**. **«Rellenar con IA»** completa solo los campos vacíos (los marca en morado) y avisa si ya tienes algo parecido. Después aparece **«Ajustar con IA»**: un chat para corregir la lectura («la marca es Makita», «son 2 unidades», «¿qué voltaje dice la placa?»). Cada mensaje reenvía las fotos y el formulario tal como está, y solo se cambian los campos que el modelo modifica. Requiere `GEMINI_API_KEY` o un VLM local (ver sección 6).
 - **Escáner de códigos de barras**: consulta primero tu inventario local (si existe, permite sumar `+1` en un toque) y luego Open Food Facts / Open Products Facts.
 
 ### Compras, Préstamos y Excel/CSV
@@ -107,10 +108,13 @@ Opciones disponibles:
 | Variable | Uso |
 | --- | --- |
 | `GEMINI_API_KEY` | Clave de [Google AI Studio](https://aistudio.google.com/apikey). |
-| `GEMINI_MODEL` | Modelo, por defecto `gemini-3.8-flash`. |
+| `GEMINI_MODEL` | Modelo inicial, por defecto `gemini-3.8-flash`. Se puede cambiar en Ajustes. |
+| `GEMINI_FALLBACK_MODEL` | Se intenta si el modelo en uso está saturado, agotó su cuota o fue retirado. `gemini-3.5-flash-lite` por defecto; vacío = ninguno. |
 | `GEMINI_THINKING_LEVEL` | `low` por defecto (más rápido); vacío para el valor del modelo. |
 | `AI_PROVIDER` | `auto` (Gemini y, si falla, el VLM local), `gemini` o `local`. |
 | `LOCAL_VLM_BASE_URL` / `_MODEL` / `_API_KEY` | VLM OpenAI-compatible en la LAN. Lee imágenes, no PDF. |
+
+**Elegir el modelo.** En **Ajustes → Inteligencia artificial** (solo administradores) aparecen los modelos que Google ofrece a tu clave y el VLM local si está configurado. Al tocar **«Probar y guardar»** la app le envía una imagen de prueba y lo guarda solo si responde bien: Google a veces lista modelos que ya no acepta para claves nuevas. Si eliges el modelo local, las fotos y los correos no salen de tu red: no hay respaldo en Gemini. La búsqueda de fotos en la web sí sigue usando Gemini si hay clave, solo con el nombre del producto.
 
 La clave viaja en el header `x-goog-api-key`, nunca en la URL. En el plan gratuito de Gemini, Google puede usar el contenido enviado (fotos, correos) para mejorar sus modelos; con facturación activa no.
 

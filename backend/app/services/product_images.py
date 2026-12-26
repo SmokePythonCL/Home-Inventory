@@ -20,6 +20,7 @@ import httpx
 
 from app.config import get_settings
 from app.errors import ValidationError
+from app.services.ai import GEMINI_URL, gemini_model
 from app.services.barcode import lookup_barcode_external
 from app.services.media import to_webp_bytes
 
@@ -33,7 +34,6 @@ MAX_CANDIDATES = 6
 THUMB_DIM = 320
 USER_AGENT = "Mozilla/5.0 (compatible; Home-Inventory/1.0; self-hosted)"
 
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
 @dataclass
@@ -150,7 +150,7 @@ async def _gemini_sources(query: str) -> tuple[list[str], list[str]]:
     try:
         async with httpx.AsyncClient(timeout=settings.ai_timeout_seconds) as client:
             resp = await client.post(
-                GEMINI_URL.format(model=settings.gemini_model),
+                GEMINI_URL.format(model=gemini_model()),
                 json=body,
                 headers={"x-goog-api-key": settings.gemini_api_key},
             )
