@@ -42,7 +42,7 @@ class Blob:
 class ProviderError(Exception):
     def __init__(self, message: str, outage: bool = False) -> None:
         super().__init__(message)
-        # The service is down or saturated, as opposed to a request it did not like.
+        # The model is down, saturated or retired, as opposed to a request it did not like.
         self.outage = outage
 
 
@@ -118,7 +118,7 @@ class GeminiProvider:
         except httpx.HTTPError as exc:
             raise ProviderError(_network_problem(exc), outage=True) from exc
         if resp.status_code != 200:
-            raise ProviderError(_gemini_problem(resp), outage=resp.status_code == 429 or resp.status_code >= 500)
+            raise ProviderError(_gemini_problem(resp), outage=resp.status_code in (404, 429) or resp.status_code >= 500)
 
         try:
             data = resp.json()

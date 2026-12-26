@@ -103,10 +103,10 @@ def crop_photo(raw: bytes, boxes: list[Optional[list[float]]]) -> list[Optional[
     with Image.open(io.BytesIO(raw)) as opened:
         # A 48 MP JPEG would take 144 MB decoded; the server is a phone.
         opened.draft("RGB", (CROP_SOURCE_DIM, CROP_SOURCE_DIM))
-        if opened.mode != "RGB":
-            opened = opened.convert("RGB")
         # The model saw the photo upright, so its boxes refer to the rotated image.
         img = ImageOps.exif_transpose(opened)
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
     crops: list[Optional[str]] = []
     for box in boxes:
         area = crop_area(box, img.width, img.height)
@@ -139,9 +139,9 @@ async def capture(
     db: sqlite3.Connection, files: list[CaptureFile], hint: Optional[str] = None, single: bool = False
 ) -> dict[str, Any]:
     """Detects the objects in 1-4 files and suggests an item for each. Creates nothing."""
-    files = [f for f in files if f.data]
-    if not files:
-        raise ValidationError("Los archivos están vacíos")
+    # Refused rather than skipped: photo_index counts the files as they were sent.
+    if not files or not all(f.data for f in files):
+        raise ValidationError("Hay un archivo vacío")
     blobs = await to_blobs(files)
     text = f"Pista del usuario: {hint.strip()}" if hint and hint.strip() else None
     result, provider = await ai.extract(

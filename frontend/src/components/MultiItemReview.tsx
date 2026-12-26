@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown } from "lucide-react";
 import {
   AiCapturedItem,
@@ -90,8 +90,12 @@ function problemOf(d: Draft): string | null {
   if (!Number.isFinite(quantity) || quantity < 0 || (d.action === "add" && quantity === 0)) {
     return "Revisa la cantidad.";
   }
+  if (d.action === "create" && d.purchasePrice && !(Number(d.purchasePrice) >= 0)) return "Revisa el precio.";
   return null;
 }
+
+/** For the AI, which refuses negative numbers: what is not valid yet goes as unknown. */
+const validOrNull = (value: string) => (value.trim() && Number(value) >= 0 ? Number(value) : null);
 
 function toDraft(item: AiCapturedItem, id: number): Draft {
   return {
@@ -158,11 +162,12 @@ export function MultiItemReview({
     };
   }, []);
 
-  const previews = useMemo(
-    () => files.map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : null)),
-    [files]
-  );
-  useEffect(() => () => previews.forEach((url) => url && URL.revokeObjectURL(url)), [previews]);
+  const [previews, setPreviews] = useState<Array<string | null>>([]);
+  useEffect(() => {
+    const urls = files.map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : null));
+    setPreviews(urls);
+    return () => urls.forEach((url) => url && URL.revokeObjectURL(url));
+  }, [files]);
 
   const patch = (id: number, change: Partial<Draft>) =>
     setDrafts((all) => all.map((d) => (d.id === id ? { ...d, ...change } : d)));
@@ -247,10 +252,10 @@ export function MultiItemReview({
       barcode: d.barcode || null,
       item_type: d.itemType,
       unit: d.unit || null,
-      quantity: Number(d.quantity) || null,
+      quantity: validOrNull(d.quantity),
       condition: d.condition,
       purchase_date: d.purchaseDate || null,
-      purchase_price: d.purchasePrice ? Number(d.purchasePrice) : null,
+      purchase_price: validOrNull(d.purchasePrice),
       warranty_until: d.warrantyUntil || null,
       notes: d.notes || null,
       suggested_tags: tags.filter((t) => d.tagIds.includes(t.id)).map((t) => t.name),
@@ -302,7 +307,7 @@ export function MultiItemReview({
         </div>
         <label className="block text-xs text-slate-500">
           Ubicación para todos
-          <select value={locationId} onChange={(e) => onLocationChange(e.target.value)} className={FIELD}>
+          <select value={locationId} disabled={saving} onChange={(e) => onLocationChange(e.target.value)} className={FIELD}>
             <option value="">Sin ubicación asignada</option>
             {locations.map((l) => (
               <option key={l.id} value={l.id}>
@@ -353,11 +358,11 @@ export function MultiItemReview({
                 ) : (
                 <input
                   aria-label="Nombre"
-                  aria-invalid={!d.name.trim()}
+                  aria-invalid={d.action === "create" && !d.name.trim()}
                   value={d.name}
                   onChange={(e) => patch(d.id, { name: e.target.value })}
                   placeholder="Nombre *"
-                  className={`${FIELD} font-semibold ${d.name.trim() ? "" : "border-red-400 dark:border-red-500"}`}
+                  className={`${FIELD} font-semibold ${d.name.trim() || d.action === "skip" ? "" : "border-red-400 dark:border-red-500"}`}
                 />
                 )}
                 <div className="flex items-center gap-2">
@@ -374,6 +379,7 @@ export function MultiItemReview({
                   )}
                   <input
                     aria-label="Cantidad"
+                    aria-invalid={problem === "Revisa la cantidad."}
                     type="number"
                     min="0"
                     step="any"
@@ -518,7 +524,7 @@ export function MultiItemReview({
                     })}
                   </div>
                 )}
-                {d.crop && (
+                {d.crop && d.itemId === null && (
                   <label className="flex items-center gap-2 text-xs">
                     <input
                       type="checkbox"

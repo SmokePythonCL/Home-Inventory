@@ -438,6 +438,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    aiRequest.current += 1; // an analysis still running is for an item being saved already
+    setAiLoading(false);
     setError(null);
     setSaving(true);
     try {
