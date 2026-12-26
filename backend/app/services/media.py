@@ -17,6 +17,8 @@ ALLOWED_PDF_TYPES = {"application/pdf"}
 def to_webp_bytes(raw_bytes: bytes, max_dim: int = MAX_DIMENSION) -> bytes:
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
+            # Decodes large JPEGs at a reduced size: 48 MP would take 144 MB on the phone.
+            img.draft("RGB", (max_dim, max_dim))
             img = ImageOps.exif_transpose(img)
             if img.mode not in ("RGB", "RGBA"):
                 img = img.convert("RGB")
