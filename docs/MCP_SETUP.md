@@ -7,9 +7,9 @@ El inventario expone un servidor **MCP** sobre Streamable HTTP (JSON-RPC 2.0, re
 - Cada token actúa como el usuario que lo autorizó. No hay herramientas de borrado ni de restauración.
 - Conexiones activas y revocación: **Ajustes → Conexiones MCP** (solo administradores).
 
-## 1. Exponer solo las rutas de OAuth y MCP
+## 1. Rutas públicas
 
-La PWA sigue disponible solo por Tailscale. El túnel publica únicamente estas rutas:
+Hoy el túnel publica la app completa, protegida como se explica en `docs/OPERACION.md` (sección 9). Si prefieres dejar la PWA solo en Tailscale, limita el túnel a estas rutas y a `/api/inbox/email` (correo de compras):
 
 | Ruta | Uso |
 | --- | --- |

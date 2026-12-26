@@ -39,4 +39,4 @@ COPY --from=frontend-builder /app/frontend/dist ./static
 
 EXPOSE 8081
 
-CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8081}"]
+CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8081} --no-proxy-headers"]

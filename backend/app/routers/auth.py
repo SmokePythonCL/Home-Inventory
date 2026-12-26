@@ -3,9 +3,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.auth import (
+    SQL_NOW,
     ChallengeExpiredError,
     LoginBlockedError,
     authenticate,
+    check_password,
+    check_second_factor,
     clear_auth_cookie,
     complete_totp_login,
     create_access_token,
@@ -16,11 +19,10 @@ from app.auth import (
     require_admin,
     session_user,
     set_auth_cookie,
-    verify_password,
+    set_password,
 )
 from app.config import get_settings
 from app.database import get_db
-from app.mcp.oauth import revoke_user_tokens
 from app.schemas import (
     ChangePasswordRequest,
     LoginRequest,
@@ -52,8 +54,11 @@ def _start_session(db: sqlite3.Connection, user_id: int, request: Request, respo
 
 
 def _require_password(db: sqlite3.Connection, user_id: int, password: str) -> None:
-    row = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
-    if not row or not verify_password(password, row["password_hash"]):
+    try:
+        ok = check_password(db, user_id, password)
+    except LoginBlockedError as exc:
+        raise _blocked(exc) from exc
+    if not ok:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "La contraseña actual es incorrecta")
 
 
@@ -80,7 +85,7 @@ def setup_admin(
         )
     pw_hash = hash_password(body.password)
     cur = db.execute(
-        "INSERT INTO users (username, display_name, password_hash, role) VALUES (?, ?, ?, 'admin')",
+        f"INSERT INTO users (username, display_name, password_hash, role, token_version) VALUES (?, ?, ?, 'admin', {SQL_NOW})",
         (body.username.strip().lower(), body.display_name.strip(), pw_hash),
     )
     db.commit()
@@ -155,9 +160,7 @@ def change_password(
 ) -> dict[str, str]:
     """Closes every other session and disconnects the user's MCP assistants."""
     _require_password(db, user["id"], body.current_password)
-    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(body.new_password), user["id"]))
-    end_sessions(db, user["id"])
-    revoke_user_tokens(db, user["id"])
+    set_password(db, user["id"], body.new_password)
     db.commit()
     _start_session(db, user["id"], request, response)
     return {"status": "ok"}
@@ -226,7 +229,11 @@ def totp_disable(
     if not user["totp_enabled"]:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "El segundo factor no está activo")
     _require_password(db, user["id"], body.password)
-    if not totp.consume_code(db, user["id"], body.code):
+    try:
+        ok = check_second_factor(db, user["id"], body.code)
+    except LoginBlockedError as exc:
+        raise _blocked(exc) from exc
+    if not ok:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Código incorrecto o ya usado")
     totp.disable(db, user["id"])
     end_sessions(db, user["id"])
@@ -263,7 +270,7 @@ def create_user(
         )
     pw_hash = hash_password(body.password)
     cur = db.execute(
-        "INSERT INTO users (username, display_name, password_hash, role) VALUES (?, ?, ?, ?)",
+        f"INSERT INTO users (username, display_name, password_hash, role, token_version) VALUES (?, ?, ?, ?, {SQL_NOW})",
         (username, body.display_name.strip(), pw_hash, body.role),
     )
     db.commit()
@@ -298,17 +305,11 @@ def update_user(
     if body.role is not None:
         updates.append("role = ?")
         params.append(body.role)
-    if body.password is not None:
-        updates.append("password_hash = ?")
-        params.append(hash_password(body.password))
-
     if updates:
-        params.append(user_id)
-        db.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
-        if body.password is not None:
-            end_sessions(db, user_id)
-            revoke_user_tokens(db, user_id)
-        db.commit()
+        db.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", [*params, user_id])
+    if body.password is not None:
+        set_password(db, user_id, body.password)
+    db.commit()
 
     updated = db.execute(
         "SELECT id, username, display_name, role, created_at FROM users WHERE id = ?",

@@ -161,6 +161,6 @@ docker exec home-inventory python -m app.cli disable-2fa <usuario>
 
 Los respaldos `.zip` incluyen la clave TOTP y los hashes de contraseñas: trátalos como secretos.
 
-**Sesiones.** Duran 30 días. Se cierran todas las de un usuario al cambiar o restablecer su contraseña, al activar o desactivar los dos pasos y con **«Cerrar mis otras sesiones»**. Cambiar la contraseña también desconecta sus asistentes MCP. Restaurar un respaldo cierra las sesiones de todos.
+**Sesiones.** Duran 30 días. Se cierran todas las de un usuario al cambiar o restablecer su contraseña, al activar o desactivar los dos pasos y con **«Cerrar mis otras sesiones»**. Cambiar la contraseña también desconecta sus asistentes MCP. Restaurar un respaldo cierra las sesiones de todos y devuelve contraseñas y segundo factor a como estaban en esa fecha: si el respaldo es anterior a activarlo, vuelve a activarlo.
 
 **Límites.** 5 contraseñas fallidas en 15 minutos bloquean la IP; en la red local también bloquean al usuario. 10 códigos fallidos en 15 minutos bloquean el segundo paso de esa cuenta. Las funciones de IA aceptan 30 consultas por minuto y usuario.

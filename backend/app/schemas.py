@@ -1,6 +1,6 @@
 from datetime import date
-from typing import Literal, Optional
-from pydantic import BaseModel, Field, HttpUrl, field_validator
+from typing import Annotated, Literal, Optional
+from pydantic import AfterValidator, BaseModel, Field, HttpUrl, field_validator
 
 
 def _iso_date_or_none(value: Optional[str]) -> Optional[str]:
@@ -17,10 +17,19 @@ def _iso_date_or_none(value: Optional[str]) -> Optional[str]:
 MIN_PASSWORD_LENGTH = 10
 
 
+def _fits_bcrypt(value: str) -> str:
+    if len(value.encode()) > 72:
+        raise ValueError("La contraseña es demasiado larga (máximo 72 bytes)")
+    return value
+
+
+NewPassword = Annotated[str, Field(min_length=MIN_PASSWORD_LENGTH), AfterValidator(_fits_bcrypt)]
+
+
 class SetupRequest(BaseModel):
     username: str = Field(min_length=2, max_length=50)
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    password: NewPassword
 
 
 class LoginRequest(BaseModel):
@@ -49,20 +58,20 @@ class TotpDisableRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    new_password: NewPassword
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=50)
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    password: NewPassword
     role: Literal["admin", "member"] = "member"
 
 
 class UserUpdate(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     role: Optional[Literal["admin", "member"]] = None
-    password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=128)
+    password: Optional[NewPassword] = None
 
 
 # --- Locations ---

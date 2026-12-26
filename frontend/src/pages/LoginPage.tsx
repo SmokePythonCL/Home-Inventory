@@ -9,10 +9,12 @@ interface LoginPageProps {
   needsSetup: boolean;
   /** Set when this login comes from the internet and must solve the captcha. */
   captchaSiteKey: string | null;
+  /** The server asked for a captcha this page did not show. */
+  onCaptchaMissing: () => void;
   onAuthenticated: (user: User) => void;
 }
 
-export function LoginPage({ needsSetup, captchaSiteKey, onAuthenticated }: LoginPageProps) {
+export function LoginPage({ needsSetup, captchaSiteKey, onCaptchaMissing, onAuthenticated }: LoginPageProps) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -52,6 +54,7 @@ export function LoginPage({ needsSetup, captchaSiteKey, onAuthenticated }: Login
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Error de autenticación");
+      if (!captcha && err instanceof ApiError && err.status === 400) onCaptchaMissing();
     } finally {
       // Each captcha token works once, whatever the outcome.
       setCaptchaToken(null);

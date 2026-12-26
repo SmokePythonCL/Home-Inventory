@@ -30,17 +30,18 @@ def _purge_oauth() -> None:
         db.close()
 
 
+def _run_maintenance() -> None:
+    for name, job in (("el respaldo semanal", maybe_run_weekly_backup), ("la limpieza de accesos OAuth", _purge_oauth)):
+        try:
+            job()
+        except Exception:
+            logger.exception("Falló %s", name)
+
+
 async def _daily_maintenance_loop() -> None:
     while True:
         await asyncio.sleep(24 * 3600)
-        try:
-            maybe_run_weekly_backup()
-        except Exception:
-            logger.exception("Falló el respaldo semanal")
-        try:
-            _purge_oauth()
-        except Exception:
-            logger.exception("Falló la limpieza de accesos OAuth vencidos")
+        _run_maintenance()
 
 
 @asynccontextmanager
@@ -53,10 +54,7 @@ async def lifespan(_: FastAPI):
     if bool(cfg.turnstile_site_key) != bool(cfg.turnstile_secret):
         logger.warning("Captcha desactivado: define TURNSTILE_SITE_KEY y TURNSTILE_SECRET juntas.")
     init_db()
-    try:
-        maybe_run_weekly_backup()
-    except Exception:
-        logger.exception("Falló el respaldo semanal")
+    _run_maintenance()
     tasks = [asyncio.create_task(_daily_maintenance_loop()), asyncio.create_task(retention_loop())]
     try:
         yield

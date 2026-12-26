@@ -1,14 +1,17 @@
 import re
 import time
+from datetime import timedelta
 
 import httpx
 import jwt
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import cli
 from app.config import get_settings
 from app.database import get_connection
+from app.mcp import oauth
 from app.services import totp, turnstile
 from tests.helpers import setup_admin
 from tests.test_mcp_oauth import _auth_params, _pkce, _register
@@ -38,12 +41,22 @@ def public(client: TestClient, monkeypatch):
     return browser
 
 
+def _sql(statement: str, *params) -> list:
+    db = get_connection()
+    try:
+        rows = db.execute(statement, params).fetchall()
+        db.commit()
+        return rows
+    finally:
+        db.close()
+
+
 def _enable_totp(client: TestClient) -> tuple[str, list[str]]:
-    """Leaves the current step unused, so tests can log in right away."""
     secret = client.post("/api/auth/totp/setup", json={"password": PASSWORD}).json()["secret"]
-    step = int(time.time() // 30)
-    res = client.post("/api/auth/totp/enable", json={"code": totp.code_at(secret, step - 1)})
+    res = client.post("/api/auth/totp/enable", json={"code": _code(secret)})
     assert res.status_code == 200, res.text
+    # As if some time had passed: tests can use the current code again
+    _sql("UPDATE users SET totp_last_step = 0")
     return secret, res.json()["recovery_codes"]
 
 
@@ -69,6 +82,15 @@ def test_captcha_is_required_only_from_the_internet(client: TestClient, public: 
 def test_captcha_solved_elsewhere_is_refused(public: TestClient, wrong):
     public.captcha_reply.update(wrong)
     assert public.post("/api/auth/login", json={**CREDENTIALS, "captcha_token": "good"}).status_code == 400
+
+
+@pytest.mark.parametrize("rewrites_client", [False, True])
+def test_captcha_applies_behind_uvicorn(client: TestClient, public: TestClient, rewrites_client):
+    """uvicorn may replace the peer address with X-Forwarded-For; the login must stay public either way."""
+    app = ProxyHeadersMiddleware(client.app, trusted_hosts="127.0.0.1") if rewrites_client else client.app
+    browser = TestClient(app, client=("127.0.0.1", 50000), headers={**TUNNEL, "x-forwarded-for": "203.0.113.7"})
+    assert browser.get("/api/auth/status").json()["captcha_site_key"] == "site"
+    assert browser.post("/api/auth/login", json=CREDENTIALS).status_code == 400
 
 
 def test_captcha_outage_refuses_public_logins(public: TestClient, monkeypatch):
@@ -169,6 +191,23 @@ def test_totp_needs_password_and_can_be_disabled(client: TestClient):
     assert "user" in client.post("/api/auth/login", json=CREDENTIALS).json()
 
 
+def test_disabling_the_second_factor_is_limited(client: TestClient):
+    setup_admin(client)
+    secret, _ = _enable_totp(client)
+    codes = [
+        client.post("/api/auth/totp/disable", json={"password": PASSWORD, "code": "AAAAA-AAAAA"}).status_code
+        for _ in range(11)
+    ]
+    assert codes == [400] * 10 + [429]
+    assert client.get("/api/auth/me").json()["user"]["totp_enabled"] is True
+
+
+def test_a_session_cannot_guess_the_password(client: TestClient):
+    setup_admin(client)
+    body = {"current_password": "x", "new_password": "otra-clave-larga"}
+    assert [client.post("/api/auth/change-password", json=body).status_code for _ in range(6)] == [400] * 5 + [429]
+
+
 def test_cli_disables_the_second_factor(client: TestClient):
     setup_admin(client)
     _enable_totp(client)
@@ -222,6 +261,8 @@ def test_password_change_closes_other_sessions_and_assistants(client: TestClient
 
 def test_logout_all_and_tokens_without_version(client: TestClient):
     user = setup_admin(client)
+    _sql("UPDATE users SET token_version = 0")  # an account from before this feature
+    client.post("/api/auth/login", json=CREDENTIALS)
     old = jwt.encode({"sub": str(user["id"]), "exp": time.time() + 600}, get_settings().secret_key, algorithm="HS256")
     bearer = {"Authorization": f"Bearer {old}"}
     fresh = TestClient(client.app)
@@ -231,8 +272,56 @@ def test_logout_all_and_tokens_without_version(client: TestClient):
     assert client.get("/api/auth/me").status_code == 200
 
 
+def test_admin_reset_closes_the_members_sessions(client: TestClient):
+    setup_admin(client)
+    body = {"username": "maria", "display_name": "María", "password": "clave-de-maria"}
+    member = client.post("/api/users", json=body).json()
+    phone = TestClient(client.app)
+    phone.post("/api/auth/login", json={"username": "maria", "password": "clave-de-maria"})
+    assert phone.get("/api/auth/me").status_code == 200
+    assert client.patch(f"/api/users/{member['id']}", json={"display_name": "Mari"}).status_code == 200
+    assert phone.get("/api/auth/me").status_code == 200
+    assert client.patch(f"/api/users/{member['id']}", json={"password": "clave-nueva-1"}).status_code == 200
+    assert phone.get("/api/auth/me").status_code == 401
+
+
+def test_a_reused_id_does_not_inherit_sessions(client: TestClient):
+    setup_admin(client)
+    body = {"username": "xavi", "display_name": "Xavi", "password": "clave-de-xavi"}
+    first = client.post("/api/users", json=body).json()
+    _sql("UPDATE users SET token_version = token_version - 60 WHERE id = ?", first["id"])  # created a minute ago
+    phone = TestClient(client.app)
+    phone.post("/api/auth/login", json={"username": "xavi", "password": "clave-de-xavi"})
+    client.delete(f"/api/users/{first['id']}")
+    _sql("UPDATE sqlite_sequence SET seq = ? WHERE name = 'users'", first["id"] - 1)
+    assert client.post("/api/users", json={**body, "username": "yoli"}).json()["id"] == first["id"]
+    assert phone.get("/api/auth/me").status_code == 401
+
+
+def test_oauth_purge_keeps_what_is_still_needed(client: TestClient):
+    setup_admin(client)
+    now = oauth.utcnow()
+    day = lambda n: oauth.iso(now + timedelta(days=n))
+    _sql("INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ('c', 'c', 'https://x')")
+    for name, refresh_expires, revoked in (
+        ("vigente", day(5), None), ("vencido", day(-1), None), ("revocado-hoy", day(5), day(0)), ("revocado-antiguo", day(5), day(-31)),
+    ):
+        _sql(
+            "INSERT INTO oauth_tokens (client_id, user_id, scope, access_token_hash, refresh_token_hash, expires_at,"
+            " refresh_expires_at, revoked_at) VALUES ('c', 1, ?, ?, ?, ?, ?, ?)",
+            name, name, name, day(0), refresh_expires, revoked,
+        )
+    db = get_connection()
+    assert oauth.purge_expired(db) == 2
+    db.close()
+    assert [r["scope"] for r in _sql("SELECT scope FROM oauth_tokens ORDER BY id")] == ["vigente", "revocado-hoy"]
+
+
 def test_new_passwords_need_ten_characters(client: TestClient):
     setup_admin(client)
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "ñ" * 60}).status_code == 401
+    too_long = {"username": "eva", "display_name": "Eva", "password": "ñ" * 40}
+    assert client.post("/api/users", json=too_long).status_code == 422
     body = {"username": "maria", "display_name": "María", "password": "corta1234"}
     assert client.post("/api/users", json=body).status_code == 422
 
@@ -251,6 +340,18 @@ def test_security_headers(client: TestClient, public: TestClient):
     assert "strict-transport-security" not in local
     assert "content-security-policy" not in local
     assert "strict-transport-security" in public.get("/api/health").headers
+
+
+def test_pages_carry_a_csp_and_the_consent_page_keeps_its_own(client: TestClient):
+    from starlette.responses import HTMLResponse
+    from starlette.testclient import TestClient as RawClient
+
+    from app.security_headers import PWA_CSP, SecurityHeadersMiddleware
+
+    page = RawClient(SecurityHeadersMiddleware(HTMLResponse("<p>hola</p>"))).get("/")
+    assert page.headers["content-security-policy"] == PWA_CSP
+    consent = client.get("/oauth/authorize", params=_auth_params(_register(client), _pkce()[1]))
+    assert consent.headers["content-security-policy"].startswith("default-src 'none'")
 
 
 def test_ai_requests_are_limited_per_user(client: TestClient):

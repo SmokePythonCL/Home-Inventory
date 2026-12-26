@@ -114,7 +114,7 @@ export function SettingsPage({
         restored_attachments: number;
       }>("/api/backup/restore", { method: "POST", body: fd });
       setRestoreMsg(
-        `Respaldo restaurado: ${res.items_count} ítems, ${res.restored_photos} fotos y ${res.restored_attachments} adjuntos. Vuelve a iniciar sesión.`
+        `Respaldo restaurado: ${res.items_count} ítems, ${res.restored_photos} fotos y ${res.restored_attachments} adjuntos. Vuelve a iniciar sesión y revisa tu verificación en dos pasos: queda como estaba en el respaldo.`
       );
     } catch (err) {
       setRestoreMsg(

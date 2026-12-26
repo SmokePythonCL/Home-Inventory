@@ -58,7 +58,7 @@ def replace_recovery_codes(db: sqlite3.Connection, user_id: int) -> list[str]:
 
 
 def consume_code(db: sqlite3.Connection, user_id: int, code: str) -> bool:
-    """Accepts a TOTP code once, or spends a recovery code. Commits when it succeeds."""
+    """Accepts a TOTP code once, or spends a recovery code. The caller commits."""
     code = re.sub(r"[\s-]", "", code).upper()
     if re.fullmatch(rf"[0-9]{{{DIGITS}}}", code):
         row = db.execute("SELECT totp_secret FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -73,7 +73,6 @@ def consume_code(db: sqlite3.Connection, user_id: int, code: str) -> bool:
         used = db.execute(
             "DELETE FROM user_recovery_codes WHERE user_id = ? AND code_hash = ?", (user_id, _hash_recovery(code))
         )
-    db.commit()
     return used.rowcount == 1
 
 
