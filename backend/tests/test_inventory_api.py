@@ -12,7 +12,7 @@ def _setup_and_login_admin(client: TestClient) -> dict:
 
     setup = client.post(
         "/api/auth/setup",
-        json={"username": "admin", "display_name": "Administrador", "password": "secret123"},
+        json={"username": "admin", "display_name": "Administrador", "password": "secret12345"},
     )
     assert setup.status_code == 201
     return setup.json()["user"]
@@ -24,7 +24,7 @@ def test_auth_setup_login_roles_and_password_change(client: TestClient):
     # Second setup must fail
     dup = client.post(
         "/api/auth/setup",
-        json={"username": "admin2", "display_name": "Otro", "password": "secret123"},
+        json={"username": "admin2", "display_name": "Otro", "password": "secret12345"},
     )
     assert dup.status_code == 400
 
@@ -34,7 +34,7 @@ def test_auth_setup_login_roles_and_password_change(client: TestClient):
         json={
             "username": "maria",
             "display_name": "María",
-            "password": "pass1234",
+            "password": "pass123456",
             "role": "member",
         },
     )
@@ -44,7 +44,7 @@ def test_auth_setup_login_roles_and_password_change(client: TestClient):
     # Change admin password
     ch = client.post(
         "/api/auth/change-password",
-        json={"current_password": "secret123", "new_password": "newpass123"},
+        json={"current_password": "secret12345", "new_password": "newpass123"},
     )
     assert ch.status_code == 200
 
@@ -53,7 +53,7 @@ def test_auth_setup_login_roles_and_password_change(client: TestClient):
     me_unauth = client.get("/api/auth/me")
     assert me_unauth.status_code == 401
 
-    login_m = client.post("/api/auth/login", json={"username": "maria", "password": "pass1234"})
+    login_m = client.post("/api/auth/login", json={"username": "maria", "password": "pass123456"})
     assert login_m.status_code == 200
 
     # Member cannot list/create users
@@ -61,7 +61,7 @@ def test_auth_setup_login_roles_and_password_change(client: TestClient):
     assert (
         client.post(
             "/api/users",
-            json={"username": "x", "display_name": "X", "password": "pass1234", "role": "member"},
+            json={"username": "x", "display_name": "X", "password": "pass123456", "role": "member"},
         ).status_code
         == 403
     )
@@ -287,7 +287,7 @@ def test_backup_restore_and_https_cookie_security(client: TestClient, tmp_path: 
     # Verify Secure cookie flag when X-Forwarded-Proto: https is present
     login_https = client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "secret123"},
+        json={"username": "admin", "password": "secret12345"},
         headers={"X-Forwarded-Proto": "https"},
     )
     assert login_https.status_code == 200
@@ -296,7 +296,7 @@ def test_backup_restore_and_https_cookie_security(client: TestClient, tmp_path: 
     # Re-login over plain HTTP so TestClient sends the non-Secure cookie
     login_http = client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "secret123"},
+        json={"username": "admin", "password": "secret12345"},
     )
     assert login_http.status_code == 200
 
@@ -315,6 +315,9 @@ def test_backup_restore_and_https_cookie_security(client: TestClient, tmp_path: 
     )
     assert restore_res.status_code == 200
     assert restore_res.json()["items_count"] == 1
+    # Restoring closes every session
+    assert client.get("/api/items").status_code == 401
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "secret12345"}).status_code == 200
     assert client.get("/api/items").json()["total"] == 1
 
     # Invalid ZIP must fail with 400

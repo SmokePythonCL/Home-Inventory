@@ -16,6 +16,7 @@ import { StatsResponse, Tag, User } from "../types";
 import { apiFetch, ApiError } from "../utils/api";
 import { McpConnections } from "../components/McpConnections";
 import { MailSettings } from "../components/MailSetup";
+import { TwoFactorSettings } from "../components/TwoFactorSettings";
 
 interface SettingsPageProps {
   user: User;
@@ -77,7 +78,7 @@ export function SettingsPage({
       });
       setCurrentPassword("");
       setNewPassword("");
-      setPwMsg("Contraseña actualizada correctamente.");
+      setPwMsg("Contraseña actualizada. Se cerraron tus otras sesiones y se desconectaron tus asistentes MCP.");
     } catch (err) {
       setPwMsg(err instanceof ApiError ? err.message : "Error al actualizar");
     }
@@ -113,9 +114,8 @@ export function SettingsPage({
         restored_attachments: number;
       }>("/api/backup/restore", { method: "POST", body: fd });
       setRestoreMsg(
-        `Respaldo restaurado: ${res.items_count} ítems, ${res.restored_photos} fotos y ${res.restored_attachments} adjuntos.`
+        `Respaldo restaurado: ${res.items_count} ítems, ${res.restored_photos} fotos y ${res.restored_attachments} adjuntos. Vuelve a iniciar sesión.`
       );
-      load();
     } catch (err) {
       setRestoreMsg(
         err instanceof ApiError ? err.message : "Error al restaurar respaldo"
@@ -357,10 +357,10 @@ export function SettingsPage({
           <input
             type="password"
             required
-            minLength={6}
+            minLength={10}
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="Nueva contraseña (mín. 6)"
+            placeholder="Nueva contraseña (mín. 10)"
             className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent text-xs"
           />
         </div>
@@ -371,6 +371,8 @@ export function SettingsPage({
           Actualizar contraseña
         </button>
       </form>
+
+      <TwoFactorSettings />
 
       {/* Admin: Users */}
       {user.role === "admin" && (
@@ -402,7 +404,7 @@ export function SettingsPage({
             <input
               type="password"
               required
-              minLength={6}
+              minLength={10}
               value={newUserPass}
               onChange={(e) => setNewUserPass(e.target.value)}
               placeholder="Contraseña"

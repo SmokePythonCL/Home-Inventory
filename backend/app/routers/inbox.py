@@ -4,7 +4,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
-from app.auth import get_current_user, require_admin
+from app.auth import ai_user, get_current_user, require_admin
 from app.config import get_settings
 from app.database import get_db
 from app.errors import NotFoundError, PayloadTooLargeError
@@ -137,7 +137,7 @@ def ignore_purchase(
 @router.post("/{purchase_id}/retry")
 async def retry_purchase(
     purchase_id: int,
-    _: dict[str, Any] = Depends(get_current_user),
+    _: dict[str, Any] = Depends(ai_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     return await inbox_service.retry_purchase(db, purchase_id)
@@ -147,7 +147,7 @@ async def retry_purchase(
 async def refine_purchase(
     purchase_id: int,
     body: RefineRequest,
-    _: dict[str, Any] = Depends(get_current_user),
+    _: dict[str, Any] = Depends(ai_user),
     db: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
     return await inbox_service.refine_purchase(db, purchase_id, body)

@@ -17,7 +17,7 @@ Lo que se corrigió antes del PR está en el commit `fix: address thermos review
 
 ## Operación y tests (prioridad baja)
 
-8. Purgar `oauth_codes` vencidos y `oauth_tokens` revocados o expirados (por ejemplo en el loop diario de respaldo).
+8. ~~Purgar `oauth_codes` vencidos y `oauth_tokens` revocados o expirados.~~ Hecho en `feat/login-hardening`.
 9. `verify_access_token` hace un commit por request MCP para `last_used_at`; escribirlo como mucho una vez por minuto.
 10. Tests: resetear todos los limitadores en `conftest.py`; `FakeImap` sin estado a nivel de clase; separar `test_search_and_hardening.py` por dominio; evitar `asyncio.run` por sync con un `asyncio.Lock` de módulo.
 11. Migraciones atómicas de verdad (`BEGIN` explícito con DDL y `user_version` juntos) en vez de depender de `IF NOT EXISTS`.

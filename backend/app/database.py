@@ -339,6 +339,28 @@ def _migration_mail_webhook(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_login_hardening(conn: sqlite3.Connection) -> None:
+    """Revocable sessions (token_version travels in the JWT) and a TOTP second factor."""
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    for name, definition in (
+        ("token_version", "INTEGER NOT NULL DEFAULT 0"),
+        ("totp_secret", "TEXT"),
+        ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("totp_last_step", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS user_recovery_codes (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL,
+            PRIMARY KEY (user_id, code_hash)
+        );
+        """
+    )
+
+
 # Ordered, append-only. Each entry runs once; PRAGMA user_version stores the last applied index.
 # executescript() commits as it goes, so every migration must be safe to run again after a crash.
 MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
@@ -346,6 +368,7 @@ MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = [
     _migration_mail_inbox,
     _migration_oauth,
     _migration_mail_webhook,
+    _migration_login_hardening,
 ]
 
 

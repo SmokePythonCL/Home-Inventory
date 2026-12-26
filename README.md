@@ -90,5 +90,6 @@ cd backend
 | `MAIL_ADDRESS` | Dirección a la que se reenvían las compras | *(vacío)* |
 | `MAIL_RETENTION_DAYS` | Días que se guardan los correos ya revisados | `30` |
 | `PUBLIC_URL` | Origen público del MCP/OAuth | *(vacío)* |
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | Captcha en los inicios de sesión desde internet | *(vacío)* |
 
-Detalle de cada integración en [docs/OPERACION.md](docs/OPERACION.md) (secciones 6–8).
+Detalle de cada integración en [docs/OPERACION.md](docs/OPERACION.md) (secciones 6–9).

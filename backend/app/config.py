@@ -62,9 +62,16 @@ class Settings:
         self.mail_retention_days: int = int(os.environ.get("MAIL_RETENTION_DAYS", "30"))
         # Public origin of the MCP/OAuth endpoints, e.g. https://inventario.example.com
         self.public_url: str = _public_origin(os.environ.get("PUBLIC_URL", ""))
+        # Captcha on logins that come from the internet. Both empty = off.
+        self.turnstile_site_key: str = os.environ.get("TURNSTILE_SITE_KEY", "").strip()
+        self.turnstile_secret: str = os.environ.get("TURNSTILE_SECRET", "").strip()
         self.cookie_name: str = "hi_session"
         self.token_expire_days: int = 30
         self.max_attachment_bytes: int = 15 * 1024 * 1024
+
+    @property
+    def turnstile_enabled(self) -> bool:
+        return bool(self.turnstile_site_key and self.turnstile_secret)
 
     @property
     def mail_enabled(self) -> bool:

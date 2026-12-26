@@ -35,6 +35,8 @@ export async function apiFetch<T>(
     } catch {
       // ignore parse failure
     }
+    // The session ended (expired, or closed from another device): App goes back to the login.
+    if (res.status === 401) window.dispatchEvent(new Event("hi:unauthorized"));
     throw new ApiError(res.status, msg);
   }
 

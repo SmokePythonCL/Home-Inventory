@@ -46,6 +46,7 @@ export default function App() {
   const [loadingAuth, setLoadingAuth] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [captchaSiteKey, setCaptchaSiteKey] = useState<string | null>(null);
   const [lowStockCount, setLowStockCount] = useState(0);
   const [inboxPendingCount, setInboxPendingCount] = useState(0);
   const [theme, setTheme] = useState<ThemeMode>(
@@ -82,8 +83,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    apiFetch<{ needs_setup: boolean; user: User | null }>("/api/auth/status")
+    const signedOut = () => setUser(null);
+    window.addEventListener("hi:unauthorized", signedOut);
+    return () => window.removeEventListener("hi:unauthorized", signedOut);
+  }, []);
+
+  useEffect(() => {
+    apiFetch<{ needs_setup: boolean; user: User | null; captcha_site_key: string | null }>("/api/auth/status")
       .then((res) => {
+        setCaptchaSiteKey(res.captcha_site_key);
         setNeedsSetup(res.needs_setup);
         setUser(res.user);
         if (res.user) refreshStats();
@@ -108,6 +116,7 @@ export default function App() {
     return (
       <LoginPage
         needsSetup={needsSetup}
+        captchaSiteKey={captchaSiteKey}
         onAuthenticated={(u) => {
           setUser(u);
           setNeedsSetup(false);

@@ -14,33 +14,55 @@ def _iso_date_or_none(value: Optional[str]) -> Optional[str]:
 
 
 # --- Auth & Users ---
+MIN_PASSWORD_LENGTH = 10
+
+
 class SetupRequest(BaseModel):
     username: str = Field(min_length=2, max_length=50)
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+    captcha_token: Optional[str] = None
+
+
+class TotpLoginRequest(BaseModel):
+    challenge: str
+    code: str = Field(max_length=20)
+
+
+class PasswordConfirmation(BaseModel):
+    password: str
+
+
+class TotpCode(BaseModel):
+    code: str = Field(max_length=20)
+
+
+class TotpDisableRequest(BaseModel):
+    password: str
+    code: str = Field(max_length=20)
 
 
 class ChangePasswordRequest(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=6, max_length=128)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=50)
     display_name: str = Field(min_length=1, max_length=80)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)
     role: Literal["admin", "member"] = "member"
 
 
 class UserUpdate(BaseModel):
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
     role: Optional[Literal["admin", "member"]] = None
-    password: Optional[str] = Field(default=None, min_length=6, max_length=128)
+    password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=128)
 
 
 # --- Locations ---

@@ -173,6 +173,7 @@ def restore_backup_zip(zip_bytes: bytes) -> dict[str, int]:
             src_conn.close()
 
         # A backup from an older version lacks newer tables and indexes.
+        from app.auth import end_sessions
         from app.database import init_db
 
         init_db()
@@ -181,6 +182,8 @@ def restore_backup_zip(zip_bytes: bytes) -> dict[str, int]:
         try:
             conn.execute("DELETE FROM oauth_tokens")
             conn.execute("DELETE FROM oauth_codes")
+            # Same for browser sessions: one closed after the backup must not come back.
+            end_sessions(conn)
             conn.commit()
         finally:
             conn.close()

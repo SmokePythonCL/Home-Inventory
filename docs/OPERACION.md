@@ -146,3 +146,21 @@ Cada correo pasa por la IA: los que no son compras quedan en **Ignoradas**, y la
 
 Claude, Gemini y otros clientes MCP pueden consultar y editar el inventario mediante OAuth 2.1. Configuración, túnel con rutas restringidas y herramientas: [MCP_SETUP.md](MCP_SETUP.md).
 
+## 9. Seguridad del acceso
+
+**Captcha (Turnstile).** Se exige solo a los inicios de sesión que llegan por el túnel de Cloudflare, tanto en la PWA como en la página que autoriza asistentes MCP. Por la red local o Tailscale no se pide, así que sin internet puedes entrar igual. Si Cloudflare no puede verificar el captcha, el inicio de sesión público se rechaza.
+
+1. En Cloudflare → Turnstile crea un widget *Managed* para el dominio de `PUBLIC_URL`.
+2. Pon `TURNSTILE_SITE_KEY` y `TURNSTILE_SECRET` en el `.env` y redespliega.
+
+**Verificación en dos pasos.** Cada usuario la activa en **Ajustes → Seguridad de tu cuenta** con cualquier app TOTP. Al activarla se muestran 8 códigos de recuperación de un solo uso: guárdalos fuera del teléfono. Si pierdes la app y los códigos, desactívala desde el servidor:
+
+```bash
+docker exec home-inventory python -m app.cli disable-2fa <usuario>
+```
+
+Los respaldos `.zip` incluyen la clave TOTP y los hashes de contraseñas: trátalos como secretos.
+
+**Sesiones.** Duran 30 días. Se cierran todas las de un usuario al cambiar o restablecer su contraseña, al activar o desactivar los dos pasos y con **«Cerrar mis otras sesiones»**. Cambiar la contraseña también desconecta sus asistentes MCP. Restaurar un respaldo cierra las sesiones de todos.
+
+**Límites.** 5 contraseñas fallidas en 15 minutos bloquean la IP; en la red local también bloquean al usuario. 10 códigos fallidos en 15 minutos bloquean el segundo paso de esa cuenta. Las funciones de IA aceptan 30 consultas por minuto y usuario.
