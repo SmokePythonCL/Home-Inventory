@@ -87,6 +87,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   const [aiAuto, setAiAuto] = useState(false);
   // Bumped by every capture and photo change, so a late reply for an old photo is dropped.
   const aiRequest = useRef(0);
+  const autoAnalyzed = useRef<File | null>(null);
   // Undoes what the last capture wrote, field by field, unless the user edited it since.
   const undoAiFill = useRef<Array<() => void>>([]);
   // Several objects in the photo: they are reviewed apart from the form.
@@ -117,11 +118,14 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
   }, []);
 
   // After the render that cleared the previous photo's data, so the capture sees a clean form.
+  // Also when the setting arrives after the photo, on a slow network.
   useEffect(() => {
-    if (photoFile && aiAuto) void runAiCapture([photoFile, ...extraFiles]);
+    if (!photoFile || !aiAuto || autoAnalyzed.current === photoFile) return;
+    autoAnalyzed.current = photoFile;
+    void runAiCapture([photoFile, ...extraFiles]);
     // Only a new photo starts it; adding a label later is analyzed with the button.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photoFile]);
+  }, [photoFile, aiAuto]);
 
   const forgetCapture = () => {
     undoAiFill.current = [];
@@ -140,6 +144,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
     if (photoPreview) URL.revokeObjectURL(photoPreview);
     setPhotoPreview(file ? URL.createObjectURL(file) : null);
     aiRequest.current += 1;
+    autoAnalyzed.current = null;
     setAiLoading(false);
     undoAiFill.current.forEach((undo) => undo());
     forgetCapture();
@@ -168,6 +173,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
       }
       if (items.length > 1) {
         setStatusMsg(null);
+        setAiSimilar([]);
+        setBarcodeMatch(null);
         setDetected({ items, files });
         return;
       }
@@ -199,28 +206,35 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
       fill("fecha de compra", purchaseDate, sug.purchase_date, setPurchaseDate);
       fill("precio", purchasePrice, sug.purchase_price, setPurchasePrice);
       if (sug.item_type && sug.item_type !== itemType) {
-        setItemType(sug.item_type);
+        const [before, written] = [itemType, sug.item_type];
+        setItemType((prev) => (prev === before ? written : prev));
+        undoAiFill.current.push(() => setItemType((prev) => (prev === written ? before : prev)));
         filled.push("tipo");
       }
       if (sug.unit && unit === "unid" && sug.unit !== "unid") {
         const written = sug.unit;
-        setUnit(written);
+        setUnit((prev) => (prev === "unid" ? written : prev));
         undoAiFill.current.push(() => setUnit((prev) => (prev === written ? "unid" : prev)));
         filled.push("unidad");
       }
       if (sug.quantity && quantity === "1" && sug.quantity !== 1) {
         const written = String(sug.quantity);
-        setQuantity(written);
+        setQuantity((prev) => (prev === "1" ? written : prev));
         undoAiFill.current.push(() => setQuantity((prev) => (prev === written ? "1" : prev)));
         filled.push("cantidad");
       }
       if (sug.condition && sug.condition !== condition) {
-        setCondition(sug.condition);
+        const [before, written] = [condition, sug.condition];
+        setCondition((prev) => (prev === before ? written : prev));
+        undoAiFill.current.push(() => setCondition((prev) => (prev === written ? before : prev)));
         filled.push("estado");
       }
       if (res.tag_ids.length > 0) {
-        const added = res.tag_ids.filter((id) => !selectedTags.includes(id));
-        setSelectedTags((prev) => Array.from(new Set([...prev, ...added])));
+        let added: number[] = [];
+        setSelectedTags((prev) => {
+          added = res.tag_ids.filter((id) => !prev.includes(id));
+          return [...prev, ...added];
+        });
         undoAiFill.current.push(() => setSelectedTags((prev) => prev.filter((id) => !added.includes(id))));
         filled.push("etiquetas");
       }
@@ -245,8 +259,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
 
   const leaveReview = () => {
     setDetected(null);
+    handlePhotoChange(null); // first: it undoes what an earlier capture filled in
     resetAi();
-    handlePhotoChange(null);
   };
 
   const handleManySaved = (count: number) => {
@@ -302,6 +316,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
 
   const refineWithAi = async (message: string, history: ChatTurn[]): Promise<string> => {
     const sent = formSnapshot();
+    const request = aiRequest.current;
     const fd = new FormData();
     if (photoFile) fd.append("files", photoFile);
     extraFiles.forEach((f) => fd.append("files", f));
@@ -309,6 +324,7 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
     fd.append("message", message);
     fd.append("history", JSON.stringify(history));
     const res = await apiFetch<AiRefineResponse>("/api/ai/refine", { method: "POST", body: fd });
+    if (request !== aiRequest.current) return res.reply; // the photo changed meanwhile
     const sug = res.suggestion;
 
     // Only what the model changed is applied; a field the user edited while the
@@ -483,8 +499,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
         setNotes("");
         setPurchaseDate("");
         setPurchasePrice("");
-        resetAi();
         handlePhotoChange(null);
+        resetAi();
         setCatalogPhoto(null);
         setStatusMsg(photoNotice ?? `Guardado "${created.name}". Listo para el siguiente.`);
       } else {
@@ -561,7 +577,8 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
           files={detected.files}
           tags={tags}
           locations={locations}
-          defaultLocationId={locationId}
+          locationId={locationId}
+          onLocationChange={setLocationId}
           onSaved={handleManySaved}
           onSingle={() => {
             const { files } = detected;
@@ -702,7 +719,11 @@ export function AddItemPage({ onStatsChange }: AddItemPageProps) {
                 accept="image/*"
                 capture="environment"
                 className="hidden"
-                onChange={(e) => handlePhotoChange(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = ""; // so the same photo can be chosen again
+                  if (file) handlePhotoChange(file);
+                }}
               />
             </label>
             <button

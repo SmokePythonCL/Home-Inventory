@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import io
+import math
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -15,7 +16,7 @@ from app.schemas import CaptureResult, DetectedItem, ItemSuggestion
 from app.services import ai
 from app.services.barcode import lookup_barcode_external
 from app.services.items import find_by_barcode
-from app.services.media import is_pdf, to_webp_bytes
+from app.services.media import MAX_DIMENSION, is_pdf, to_webp_bytes
 from app.services.search import matching_item_ids, normalize
 
 MAX_FILES = 4
@@ -25,6 +26,8 @@ MODEL_MAX_DIM = 2048
 # Leaves time for a second model before the tunnel cuts the request at 100 s.
 CAPTURE_TIMEOUT_SECONDS = 55
 
+# Crops are cut from the photo reduced to about this size; it is never enlarged.
+CROP_SOURCE_DIM = 4096
 CROP_MARGIN = 0.06
 # Below this share of the photo a box is more likely a mistake than an object.
 MIN_CROP_SHARE = 0.03
@@ -84,34 +87,37 @@ async def to_blobs(files: list[CaptureFile]) -> list[ai.Blob]:
 
 def crop_area(box: Optional[list[float]], width: int, height: int) -> Optional[tuple[int, int, int, int]]:
     """Pixels (left, top, right, bottom) of a 0-1000 [ymin, xmin, ymax, xmax] box with margin, or None if unusable."""
-    if not box or len(box) != 4:
+    if not box or len(box) != 4 or not all(math.isfinite(v) for v in box):
         return None
     ymin, xmin, ymax, xmax = (min(max(v, 0), 1000) / 1000 for v in box)
     if ymax - ymin < MIN_CROP_SHARE or xmax - xmin < MIN_CROP_SHARE:
         return None
     dy, dx = (ymax - ymin) * CROP_MARGIN, (xmax - xmin) * CROP_MARGIN
-    return (
-        int(max(xmin - dx, 0) * width),
-        int(max(ymin - dy, 0) * height),
-        round(min(xmax + dx, 1) * width),
-        round(min(ymax + dy, 1) * height),
-    )
+    left, top = int(max(xmin - dx, 0) * width), int(max(ymin - dy, 0) * height)
+    right, bottom = round(min(xmax + dx, 1) * width), round(min(ymax + dy, 1) * height)
+    return (left, top, right, bottom) if right > left and bottom > top else None
 
 
 def crop_photo(raw: bytes, boxes: list[Optional[list[float]]]) -> list[Optional[str]]:
     """One data: URL per box, cut from the original photo. None where the whole photo should be used."""
     with Image.open(io.BytesIO(raw)) as opened:
+        # A 48 MP JPEG would take 144 MB decoded; the server is a phone.
+        opened.draft("RGB", (CROP_SOURCE_DIM, CROP_SOURCE_DIM))
+        if opened.mode != "RGB":
+            opened = opened.convert("RGB")
         # The model saw the photo upright, so its boxes refer to the rotated image.
-        img = ImageOps.exif_transpose(opened).convert("RGB")
+        img = ImageOps.exif_transpose(opened)
     crops: list[Optional[str]] = []
     for box in boxes:
         area = crop_area(box, img.width, img.height)
         if area is None:
             crops.append(None)
             continue
+        crop = img.crop(area)
+        crop.thumbnail((MAX_DIMENSION, MAX_DIMENSION), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        img.crop(area).save(buf, format="PNG", compress_level=1)
-        crops.append("data:image/webp;base64," + base64.b64encode(to_webp_bytes(buf.getvalue())).decode())
+        crop.save(buf, format="WEBP", quality=82, method=4)
+        crops.append("data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode())
     return crops
 
 
@@ -119,7 +125,9 @@ async def _crops(files: list[CaptureFile], items: list[DetectedItem]) -> list[Op
     result: list[Optional[str]] = [None] * len(items)
     for index, f in enumerate(files):
         mine = [i for i, item in enumerate(items) if item.photo_index == index]
-        if not mine or f.is_pdf:
+        if not mine:
+            continue
+        if all(items[i].box_2d is None for i in mine):
             continue
         crops = await asyncio.to_thread(crop_photo, f.data, [items[i].box_2d for i in mine])
         for i, crop in zip(mine, crops):
@@ -140,14 +148,20 @@ async def capture(
         CAPTURE_PROMPT + (SINGLE_RULE if single else ""),
         CaptureResult, text=text, files=blobs, timeout=CAPTURE_TIMEOUT_SECONDS,
     )
+    del blobs  # the crops need the memory more
     items = result.items[: 1 if single else MAX_ITEMS]
+    pictures = [i for i, f in enumerate(files) if not f.is_pdf]
+    for item in items:
+        if item.photo_index not in pictures:
+            # An item read from the receipt, or a wrong index: show the first photo, uncropped.
+            item.photo_index, item.box_2d = (pictures[0] if pictures else 0), None
     # A single object keeps the photo as it was taken.
     photos = await _crops(files, items) if len(items) > 1 else [None] * len(items)
     matches = await asyncio.gather(*(with_matches(db, item) for item in items))
     return {
         "provider": provider,
         "items": [
-            {**match, "photo_index": item.photo_index if 0 <= item.photo_index < len(files) else 0, "photo": photo}
+            {**match, "photo_index": item.photo_index, "photo": photo}
             for item, match, photo in zip(items, matches, photos)
         ],
     }

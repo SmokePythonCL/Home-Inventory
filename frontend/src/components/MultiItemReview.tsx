@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown } from "lucide-react";
 import {
   AiCapturedItem,
@@ -75,12 +75,30 @@ function fromSuggestion(m: AiMatches) {
   };
 }
 
+/** The existing item to add stock to: the one already chosen while it is still a match. */
+function pickTarget(matches: Draft["matches"], current: number | null): number | null {
+  return matches.some((m) => m.id === current) ? current : matches[0]?.id ?? null;
+}
+
+/** Empty means one; NaN or negative numbers are for the caller to refuse. */
+const quantityOf = (d: Draft) => (d.quantity.trim() === "" ? 1 : Number(d.quantity));
+
+function problemOf(d: Draft): string | null {
+  const quantity = quantityOf(d);
+  if (d.action === "create" && !d.name.trim()) return "Falta el nombre.";
+  if (d.action === "add" && !d.targetId) return "Elige a qué ítem sumar.";
+  if (!Number.isFinite(quantity) || quantity < 0 || (d.action === "add" && quantity === 0)) {
+    return "Revisa la cantidad.";
+  }
+  return null;
+}
+
 function toDraft(item: AiCapturedItem, id: number): Draft {
   return {
     id,
     ...fromSuggestion(item),
     action: "create",
-    targetId: candidates(item)[0]?.id ?? null,
+    targetId: pickTarget(candidates(item), null),
     locationId: "",
     crop: item.photo,
     photoIndex: item.photo_index,
@@ -105,7 +123,8 @@ export function MultiItemReview({
   files,
   tags,
   locations,
-  defaultLocationId,
+  locationId,
+  onLocationChange,
   onSaved,
   onSingle,
   onCancel,
@@ -115,7 +134,9 @@ export function MultiItemReview({
   files: File[];
   tags: Tag[];
   locations: LocationNode[];
-  defaultLocationId: string;
+  /** Shared with the form, so it survives for the next photo. */
+  locationId: string;
+  onLocationChange: (id: string) => void;
   /** Every card was saved or skipped. */
   onSaved: (count: number) => void;
   /** The user says it is all one product. */
@@ -123,9 +144,19 @@ export function MultiItemReview({
   onCancel: () => void;
 }) {
   const [drafts, setDrafts] = useState<Draft[]>(() => items.map(toDraft));
-  const [locationId, setLocationId] = useState(defaultLocationId);
   const [openId, setOpenId] = useState<number | null>(null);
+  const [zoomId, setZoomId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  // Cards whose chat is waiting for the AI: saving now would lose the answer.
+  const [refining, setRefining] = useState(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const previews = useMemo(
     () => files.map((f) => (f.type.startsWith("image/") ? URL.createObjectURL(f) : null)),
@@ -144,13 +175,13 @@ export function MultiItemReview({
 
   const pending = drafts.filter((d) => !d.saved && d.action !== "skip");
   const started = drafts.some((d) => d.saved || d.itemId !== null);
-  const invalid = pending.some((d) => (d.action === "create" ? !d.name.trim() : !d.targetId));
+  const problems = pending.filter((d) => problemOf(d) !== null).length;
 
   const saveOne = async (d: Draft) => {
     if (d.action === "add") {
       await apiFetch(`/api/items/${d.targetId}/adjust-stock`, {
         method: "POST",
-        body: JSON.stringify({ delta: Number(d.quantity) || 1, reason: "reposicion" }),
+        body: JSON.stringify({ delta: quantityOf(d), reason: "reposicion" }),
       });
       return;
     }
@@ -167,7 +198,7 @@ export function MultiItemReview({
           serial_number: d.serialNumber || null,
           barcode: d.barcode || null,
           location_id: location ? Number(location) : null,
-          quantity: Number(d.quantity) || 1,
+          quantity: quantityOf(d),
           unit: d.unit || "unid",
           condition: d.condition,
           purchase_date: d.purchaseDate || null,
@@ -192,7 +223,8 @@ export function MultiItemReview({
     setSaving(true);
     let failed = 0;
     // One at a time: the server is a phone, and a failure must not hide the others.
-    for (const d of pending) {
+    for (const [index, d] of pending.entries()) {
+      setProgress({ done: index + 1, total: pending.length });
       try {
         await saveOne(d);
         patch(d.id, { saved: true, error: null });
@@ -202,7 +234,8 @@ export function MultiItemReview({
       }
     }
     setSaving(false);
-    if (failed === 0) onSaved(drafts.filter((d) => d.saved).length + pending.length);
+    // The user may have left for another page while the last ones were saved.
+    if (failed === 0 && mounted.current) onSaved(drafts.filter((d) => d.saved).length + pending.length);
   };
 
   const refine = (d: Draft) => async (message: string, history: ChatTurn[]) => {
@@ -229,9 +262,21 @@ export function MultiItemReview({
     fd.append("suggestion", JSON.stringify(current));
     fd.append("message", message);
     fd.append("history", JSON.stringify(history));
-    const res = await apiFetch<AiRefineResponse>("/api/ai/refine", { method: "POST", body: fd });
-    patch(d.id, fromSuggestion(res));
-    return res.reply;
+    setRefining((n) => n + 1);
+    try {
+      const res = await apiFetch<AiRefineResponse>("/api/ai/refine", { method: "POST", body: fd });
+      const next = fromSuggestion(res);
+      setDrafts((all) =>
+        all.map((x) => {
+          if (x.id !== d.id) return x;
+          const targetId = pickTarget(next.matches, x.targetId);
+          return { ...x, ...next, targetId, action: x.action === "add" && !targetId ? "create" : x.action };
+        })
+      );
+      return res.reply;
+    } finally {
+      setRefining((n) => n - 1);
+    }
   };
 
   const input = (d: Draft, label: string, key: keyof Draft, type = "text") => (
@@ -257,7 +302,7 @@ export function MultiItemReview({
         </div>
         <label className="block text-xs text-slate-500">
           Ubicación para todos
-          <select value={locationId} onChange={(e) => setLocationId(e.target.value)} className={FIELD}>
+          <select value={locationId} onChange={(e) => onLocationChange(e.target.value)} className={FIELD}>
             <option value="">Sin ubicación asignada</option>
             {locations.map((l) => (
               <option key={l.id} value={l.id}>
@@ -266,8 +311,8 @@ export function MultiItemReview({
             ))}
           </select>
         </label>
-        {!started && (
-          <button type="button" onClick={onSingle} className="text-xs text-[#7C3AED] dark:text-violet-300 underline">
+        {!started && !saving && (
+          <button type="button" onClick={onSingle} className="py-2 text-left text-xs text-[#7C3AED] dark:text-violet-300 underline">
             Es un solo objeto: analizar de nuevo
           </button>
         )}
@@ -278,6 +323,8 @@ export function MultiItemReview({
         const open = openId === d.id;
         const target = d.matches.find((m) => m.id === d.targetId);
         const locked = d.saved || d.itemId !== null || saving;
+        const problem = d.saved || d.action === "skip" ? null : problemOf(d);
+        const zoomed = zoomId === d.id;
         return (
           <section
             key={d.id}
@@ -288,26 +335,43 @@ export function MultiItemReview({
           >
             <div className="flex gap-3">
               {src ? (
-                <img src={src} alt="" className="w-20 h-20 rounded-xl object-contain bg-slate-100 dark:bg-slate-800 shrink-0" />
+                <button
+                  type="button"
+                  aria-label={zoomed ? "Achicar la foto" : "Ampliar la foto"}
+                  aria-expanded={zoomed}
+                  onClick={() => setZoomId(zoomed ? null : d.id)}
+                  className="w-20 h-20 shrink-0"
+                >
+                  <img src={src} alt="" className="w-full h-full rounded-xl object-contain bg-slate-100 dark:bg-slate-800" />
+                </button>
               ) : (
                 <div className="w-20 h-20 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0" />
               )}
               <fieldset disabled={locked} className="flex-1 min-w-0 space-y-2">
+                {d.action === "add" && target ? (
+                  <p className="text-sm font-semibold py-1">Sumar a {target.name}</p>
+                ) : (
                 <input
                   aria-label="Nombre"
+                  aria-invalid={!d.name.trim()}
                   value={d.name}
                   onChange={(e) => patch(d.id, { name: e.target.value })}
                   placeholder="Nombre *"
-                  className={`${FIELD} font-semibold`}
+                  className={`${FIELD} font-semibold ${d.name.trim() ? "" : "border-red-400 dark:border-red-500"}`}
                 />
-                <div className="flex gap-2">
-                  <input
-                    aria-label="Marca"
-                    value={d.brand}
-                    onChange={(e) => patch(d.id, { brand: e.target.value })}
-                    placeholder="Marca"
-                    className={FIELD}
-                  />
+                )}
+                <div className="flex items-center gap-2">
+                  {d.action === "add" ? (
+                    <span className="flex-1 text-xs text-slate-500">Cantidad a sumar</span>
+                  ) : (
+                    <input
+                      aria-label="Marca"
+                      value={d.brand}
+                      onChange={(e) => patch(d.id, { brand: e.target.value })}
+                      placeholder="Marca"
+                      className={FIELD}
+                    />
+                  )}
                   <input
                     aria-label="Cantidad"
                     type="number"
@@ -320,6 +384,10 @@ export function MultiItemReview({
                 </div>
               </fieldset>
             </div>
+
+            {zoomed && src && (
+              <img src={src} alt={d.name} className="w-full max-h-96 rounded-xl object-contain bg-slate-100 dark:bg-slate-800" />
+            )}
 
             {d.saved ? (
               <p className="text-xs text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
@@ -366,15 +434,16 @@ export function MultiItemReview({
                 type="button"
                 aria-expanded={open}
                 onClick={() => setOpenId(open ? null : d.id)}
-                className="text-xs font-semibold flex items-center gap-1 text-[#2563EB]"
+                className="py-2 text-xs font-semibold flex items-center gap-1 text-[#2563EB]"
               >
                 <ChevronDown className={`w-4 h-4 transition-transform ${open ? "rotate-180" : ""}`} />
                 {open ? "Ocultar detalles" : "Más detalles"}
               </button>
             )}
 
-            {open && d.action === "create" && !d.saved && (
-              <fieldset disabled={locked} className="space-y-3">
+            {/* Hidden rather than removed, so an open chat keeps its conversation. */}
+            {d.action === "create" && !d.saved && (
+              <fieldset disabled={locked} hidden={!open} className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block text-xs text-slate-500">
                     Tipo
@@ -463,6 +532,28 @@ export function MultiItemReview({
               </fieldset>
             )}
 
+            {problem && <p className="text-xs text-red-600 dark:text-red-400">{problem}</p>}
+            {d.itemId !== null && !d.saved && !saving && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                {d.crop && (
+                  <label className="flex items-center gap-2 py-2">
+                    <input
+                      type="checkbox"
+                      checked={d.wholePhoto}
+                      onChange={(e) => patch(d.id, { wholePhoto: e.target.checked })}
+                    />
+                    Usar la foto completa
+                  </label>
+                )}
+                <button
+                  type="button"
+                  onClick={() => patch(d.id, { saved: true, error: null })}
+                  className="py-2 underline"
+                >
+                  Dejarlo sin foto
+                </button>
+              </div>
+            )}
             {d.error && (
               <p role="alert" className="text-xs text-red-600 dark:text-red-400">
                 {d.itemId ? "El ítem se creó, pero falló su foto: " : ""}
@@ -473,6 +564,11 @@ export function MultiItemReview({
         );
       })}
 
+      {problems > 0 && (
+        <p role="status" className="text-xs text-red-600 dark:text-red-400 text-right">
+          {problems === 1 ? "Hay una ficha por corregir." : `Hay ${problems} fichas por corregir.`}
+        </p>
+      )}
       <div className="flex gap-2">
         <button
           type="button"
@@ -485,11 +581,13 @@ export function MultiItemReview({
         <button
           type="button"
           onClick={save}
-          disabled={saving || pending.length === 0 || invalid}
+          disabled={saving || pending.length === 0 || problems > 0 || refining > 0}
           className="flex-1 py-3 rounded-xl bg-[#D97706] text-white text-sm font-semibold disabled:opacity-50"
         >
           {saving
-            ? "Guardando..."
+            ? `Guardando ${progress.done} de ${progress.total}...`
+            : refining > 0
+            ? "Esperando a la IA..."
             : drafts.some((d) => d.error)
             ? `Reintentar ${pending.length}`
             : `Guardar ${pending.length} ${pending.length === 1 ? "ítem" : "ítems"}`}
